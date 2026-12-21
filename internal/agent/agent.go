@@ -72,7 +72,7 @@ type StreamEvent struct {
 	RunID           string          `json:"runId"`
 	ProjectID       string          `json:"projectId,omitempty"`
 	ChatID          string          `json:"chatId,omitempty"`
-	Kind            string          `json:"kind"` // init | thinking | text | tool_start | tool_done | checklist | question_request | question_resolved | approval_request | approval_resolved | tickets_changed | projects_changed | pages_changed | chat_renamed | done | error
+	Kind            string          `json:"kind"` // init | thinking | text | tool_start | tool_done | checklist | question_request | question_resolved | approval_request | approval_resolved | tickets_changed | projects_changed | pages_changed | git_comments_changed | chat_renamed | done | error
 	StepIndex       int             `json:"stepIndex,omitempty"`
 	PartID          string          `json:"partId,omitempty"` // message part a thinking/text/tool/checklist/question event belongs to
 	ConversationID  string          `json:"conversationId,omitempty"`
@@ -81,6 +81,7 @@ type StreamEvent struct {
 	ToolSummary     string          `json:"toolSummary,omitempty"`
 	ToolOutput      string          `json:"toolOutput,omitempty"`
 	DurationSeconds float64         `json:"durationSeconds,omitempty"`
+	OutputFile      string          `json:"outputFile,omitempty"`
 	Error           string          `json:"error,omitempty"`
 	ApprovalID      string          `json:"approvalId,omitempty"`
 	Action          string          `json:"action,omitempty"` // "move" | "delete" | "tool"
@@ -1072,10 +1073,12 @@ func (r *Runner) StartProjectPrompt(
 			_, _ = r.store.RecordProjectPrompt(project.ID, trimmed, finalResponse)
 		}
 
+		thread, _ := r.coordinator.FindActiveThreadByChatOrRun("", runID)
 		r.send(StreamEvent{
 			RunID:           runID,
 			ChatID:          activeChatID,
 			Kind:            "done",
+			OutputFile:      completionFile(effectiveWorkDir, generationStarted, finalResponse, thread.RecentFiles),
 			ConversationID:  finalConvID,
 			Delta:           finalResponse,
 			DurationSeconds: finalDuration,
@@ -1929,7 +1932,7 @@ func summarizeToolParams(params map[string]any) string {
 	if len(params) == 0 {
 		return ""
 	}
-	for _, key := range []string{"toolSummary", "command", "CommandLine", "file_path", "Path", "TargetFile", "SearchPath", "pattern", "query", "Query", "title", "name", "status", "ticket_id", "project_id", "folder"} {
+	for _, key := range []string{"toolSummary", "command", "CommandLine", "file_path", "Path", "TargetFile", "SearchPath", "pattern", "query", "Query", "title", "name", "status", "ticket_id", "comment_id", "project_id", "folder"} {
 		if v, ok := params[key]; ok {
 			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
 				return strings.TrimSpace(s)

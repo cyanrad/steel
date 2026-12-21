@@ -43,6 +43,7 @@ export interface QuestionBlock {
 
 export interface AgentStreamEvent {
   runId: string;
+  projectId?: string;
   chatId?: string;
   kind:
     | 'init'
@@ -59,6 +60,7 @@ export interface AgentStreamEvent {
     | 'tickets_changed'
     | 'projects_changed'
     | 'pages_changed'
+    | 'git_comments_changed'
     | 'done'
     | 'error'
     | 'chat_renamed'
@@ -73,6 +75,7 @@ export interface AgentStreamEvent {
   toolOutput?: string;
   images?: ChatAttachment[];
   durationSeconds?: number;
+  outputFile?: string;
   error?: string;
   approvalId?: string;
   action?: 'move' | 'delete' | 'tool' | 'active' | 'idle';

@@ -386,11 +386,15 @@ func buildTicketPromptPrefix(st *store.Store, projectID string, tickets []store.
 				}
 				b.WriteString(fmt.Sprintf("Project Knowledge Pages: %s\n", strings.Join(titles, ", ")))
 			}
+			if openComments, err := st.CountOpenGitComments(projectID); err == nil && openComments > 0 {
+				b.WriteString(fmt.Sprintf("Open Local Git Comments: %d (call list_git_comments to inspect and resolve_git_comment to resolve them when asked).\n", openComments))
+			}
 		}
 		b.WriteString("Steel MCP Tools (server: steel — use these native MCP tool calls instead of shell/API calls):\n")
 		b.WriteString("- Projects: list_projects, get_project, create_project, update_project\n")
 		b.WriteString("- Knowledge Base Pages: list_project_pages, get_project_page, upsert_project_page, append_project_page, search_project_pages, delete_project_page\n")
 		b.WriteString("- Tickets: list_tickets, get_ticket, create_ticket, update_ticket, delete_ticket\n")
+		b.WriteString("- Git Comments (local, agent-only): list_git_comments, resolve_git_comment - inspect and resolve local PR-style inline git diff comments left by the user in the Git tab (never posted to GitHub PRs; resolving executes immediately without approval).\n")
 		b.WriteString("- Multi-Thread & File Context: list_active_threads, get_thread_context, get_file_context, write_file_context, release_file_lock\n")
 		b.WriteString("- Working Checklist: update_checklist — create or update the live \"WORKING ON\" progress checklist card in the Steel chat UI (use your native checklist tool such as update_steps / TodoWrite / updateTodos when available, or call update_checklist).\n")
 		b.WriteString("- Interactive Questions: ask_user — whenever you need structured answers, clarifications, or multiple-choice decisions from the user, call ask_user (this renders an interactive question card in the Steel chat UI and waits for the user's response; prefer ask_user over CLI-native question tools).\n")

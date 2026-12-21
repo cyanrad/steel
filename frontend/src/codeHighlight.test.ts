@@ -146,6 +146,36 @@ const checkSource = (path: string, source: string, ...tokens: string[]): string[
   checkSource('index.razor', '@code { int counter = 0; }', 'hljs-number');
   checkSource('main.tf', 'resource "server" "test" { count = 1 }', 'hljs-keyword', 'hljs-attr');
   checkSource('schema.prisma', 'model User {\n  id Int @id\n}', 'hljs-keyword', 'hljs-type', 'hljs-meta');
+  {
+    const gd = checkSource('scripts/player.gd', [
+      '@tool',
+      'class_name Player',
+      'extends CharacterBody2D',
+      'signal damaged(amount: int)',
+      '@export var speed: float = 240.0',
+      '@onready var sprite: Sprite2D = $Visuals/Sprite2D',
+      'func _physics_process(delta: float) -> void:',
+      '  # Apply velocity',
+      '  var dir: Vector2 = Vector2.ZERO',
+      '  velocity = dir * clampf(speed, 0.0, 500.0)',
+      '  var name_id := &"player"',
+      '  """multi',
+      '  line"""',
+    ].join('\n'),
+      'hljs-meta">@tool',
+      'hljs-title class_">Player',
+      'hljs-title class_">CharacterBody2D',
+      'hljs-title function_">damaged',
+      'hljs-meta">@export',
+      'hljs-variable">$Visuals/Sprite2D',
+      'hljs-title function_">_physics_process',
+      'hljs-comment"># Apply velocity',
+      'hljs-type">Vector2',
+      'hljs-built_in">clampf',
+      'hljs-string">&amp;&quot;player&quot;',
+    );
+    ok(gd[11].includes('hljs-string') && gd[12].includes('hljs-string'), 'GDScript multiline string spans both rows');
+  }
   checkSource('bin/task', '#!/usr/bin/env python3\ndef test(): pass', 'hljs-keyword');
 }
 

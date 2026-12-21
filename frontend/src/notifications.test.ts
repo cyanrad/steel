@@ -256,4 +256,16 @@ const eq = (actual: unknown, expected: unknown, label: string): void => {
   eq(shouldSkipNotification(done, null, chats), true, 'done after a tool request is muted');
 }
 
+// Each completion keeps its own destination through panel reads and chat renames.
+{
+  const base = { chatId: 'shared', kind: 'done' } as const;
+  const first = applyStreamEventToNotifications([], { ...base, runId: 'one', outputFile: 'one.txt' });
+  const both = applyStreamEventToNotifications(first, { ...base, runId: 'two', outputFile: 'two.txt' });
+  const panel = enrichChatMetaInNotifications(markPassiveNotificationsRead(both), 'shared', 'Title', 'Project');
+  eq(panel.map((item) => item.outputFile), ['two.txt', 'one.txt'], 'keep run-specific destinations');
+  eq(dismissNotification(panel, 'd:one').map((item) => item.id), ['d:two'], 'only dismiss the selected completion');
+  const failed = applyStreamEventToNotifications([], { ...base, kind: 'error', runId: 'three', error: 'failed', outputFile: 'unexpected' });
+  eq(failed[0].outputFile, undefined, 'an error never links to a completion file');
+}
+
 console.log('notifications tests passed');

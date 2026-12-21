@@ -257,4 +257,8 @@ eq(clampRailWidth(800, 1200), 640, 'clamps to max width');
 eq(clampRailWidth(500, 620), 360, 'respects container minMain reserve');
 eq(clampRailWidth(320.6, 1200), 321, 'rounds to integer px');
 
+// GDScript and Godot shader file detection
+eq(detectHighlightLang('scripts/player.gd'), 'gdscript', 'detects .gd as gdscript');
+eq(detectHighlightLang('shaders/water.gdshader'), 'glsl', 'detects .gdshader as glsl');
+
 console.log('gitMeta tests passed');

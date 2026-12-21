@@ -1,6 +1,7 @@
 <script lang="ts">
   import IconButton from './IconButton.svelte';
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
+  import { Events } from '@wailsio/runtime';
   import {
     AddRemote,
     CheckoutPullRequest,
@@ -54,13 +55,35 @@
     WorkflowRun,
     WorkingTreeStatus,
   } from '../bindings/steel/internal/git/models.js';
-  import { CreateTicket } from '../bindings/steel/internal/store/store.js';
   import {
+    ClearResolvedGitComments,
+    CreateGitComment,
+    CreateTicket,
+    DeleteGitComment,
+    ListGitComments,
+    ReopenGitComment,
+    ResolveGitComment,
+    UpdateGitComment,
+  } from '../bindings/steel/internal/store/store.js';
+  import {
+    GitCommentSide,
     TicketImportance,
     TicketStatus,
     TicketUrgency,
+    type GitComment,
     type Project,
   } from '../bindings/steel/internal/store/models.js';
+  import type { AgentStreamEvent } from './agentMeta.js';
+  import {
+    compactCommentSnippet,
+    countOpenCommentsByFile,
+    filterCommentsForChanges,
+    filterCommentsForPR,
+    formatCommentAnchor,
+    openCommentCountForPath,
+    sameCommentPath,
+    type GitCommentDraft,
+  } from './gitComments.js';
   import ProjectSelector from './ProjectSelector.svelte';
   import GitBranchSelector from './GitBranchSelector.svelte';
   import GitDiffViewer from './GitDiffViewer.svelte';
@@ -178,6 +201,12 @@
   let stashesOpen = $state(false);
   let collapsedFolders = $state<Record<string, boolean>>({});
 
+  // Local agent-only PR-style git comments state
+  let gitComments = $state<GitComment[]>([]);
+  let commentsCollapsedOverride = $state<boolean | null>(null);
+  let showResolvedComments = $state(false);
+  let focusedCommentId = $state<string | null>(null);
+
   // Resizable split sidebar state
   const DEFAULT_CHANGES_RAIL_WIDTH = 272;
   const DEFAULT_WIDE_RAIL_WIDTH = 332;
@@ -252,6 +281,27 @@
   const stagedTree = $derived(buildChangeTree(stagedFiles));
   const unstagedTree = $derived(buildChangeTree(unstagedFiles));
   const localBranches = $derived(branches.filter((b) => !b.isRemote));
+
+  const changesComments = $derived(
+    filterCommentsForChanges(gitComments, workDir, activeProject?.folder ?? ''),
+  );
+  const openChangesComments = $derived(changesComments.filter((c) => c.status === 'open'));
+  const resolvedChangesComments = $derived(changesComments.filter((c) => c.status === 'resolved'));
+  const visibleSidebarComments = $derived(
+    showResolvedComments ? changesComments : openChangesComments,
+  );
+  const commentsExpanded = $derived(
+    commentsCollapsedOverride !== null
+      ? !commentsCollapsedOverride
+      : openChangesComments.length > 0,
+  );
+  const openCommentsByFile = $derived(countOpenCommentsByFile(changesComments));
+  const activePRComments = $derived(
+    selectedPRNumber ? filterCommentsForPR(gitComments, selectedPRNumber) : [],
+  );
+  const openActivePRCommentsCount = $derived(
+    activePRComments.filter((c) => c.status === 'open').length,
+  );
 
   const folderToggleKey = (staged: boolean, key: string): string =>
     `${staged ? 's' : 'u'}:${key}`;
@@ -340,6 +390,20 @@
     }, tone === 'err' ? 7000 : 4000);
   };
 
+  onMount(() => {
+    const offStream = Events.On('agent:stream', (event) => {
+      const payload = event.data as AgentStreamEvent | AgentStreamEvent[];
+      const ev = Array.isArray(payload) ? payload[0] : payload;
+      if (!ev || ev.kind !== 'git_comments_changed') return;
+      if (!ev.projectId || ev.projectId === activeProject?.id) {
+        void loadGitComments();
+      }
+    });
+    return () => {
+      offStream();
+    };
+  });
+
   // Sync incoming worktree selection when navigating here from Home or a chat thread.
   let lastProjectId = '';
   $effect(() => {
@@ -365,6 +429,9 @@
     selectedFile = null;
     activeFileDiff = null;
     collapsedFolders = {};
+    gitComments = [];
+    commentsCollapsedOverride = null;
+    focusedCommentId = null;
     selectedPRNumber = null;
     prDetail = null;
     selectedIssueNumber = null;
@@ -404,6 +471,128 @@
     return req;
   };
 
+  const loadGitComments = async (): Promise<void> => {
+    const proj = activeProject;
+    if (!proj) {
+      gitComments = [];
+      return;
+    }
+    const targetProjectId = proj.id;
+    try {
+      const list = (await ListGitComments(targetProjectId, 'all')) ?? [];
+      if (activeProject?.id === targetProjectId) {
+        gitComments = list;
+      }
+    } catch {}
+  };
+
+  const toStoreCommentSide = (side: GitCommentDraft['side']): GitCommentSide => {
+    if (side === 'old') return GitCommentSide.GitCommentSideOld;
+    if (side === 'file') return GitCommentSide.GitCommentSideFile;
+    return GitCommentSide.GitCommentSideNew;
+  };
+
+  const handleCreateGitComment = async (
+    draft: GitCommentDraft,
+    prNumber = 0,
+    branchOverride = '',
+  ): Promise<void> => {
+    const proj = activeProject;
+    if (!proj) return;
+    try {
+      const created = await CreateGitComment({
+        projectId: proj.id,
+        workDir: prNumber > 0 ? '' : workDir,
+        branch: branchOverride || repoInfo?.branch || '',
+        prNumber,
+        filePath: draft.filePath,
+        side: toStoreCommentSide(draft.side),
+        startLine: draft.startLine,
+        endLine: draft.endLine,
+        lineContent: draft.lineContent,
+        body: draft.body,
+      });
+      gitComments = [...gitComments, created];
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err));
+      throw err;
+    }
+  };
+
+  const handleUpdateGitComment = async (id: string, body: string): Promise<void> => {
+    try {
+      const updated = await UpdateGitComment(id, body);
+      gitComments = gitComments.map((c) => (c.id === id ? updated : c));
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err));
+      throw err;
+    }
+  };
+
+  const handleResolveGitComment = async (id: string): Promise<void> => {
+    try {
+      const updated = await ResolveGitComment(id, '', 'user');
+      gitComments = gitComments.map((c) => (c.id === id ? updated : c));
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleReopenGitComment = async (id: string): Promise<void> => {
+    try {
+      const updated = await ReopenGitComment(id);
+      gitComments = gitComments.map((c) => (c.id === id ? updated : c));
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleDeleteGitComment = async (id: string): Promise<void> => {
+    try {
+      await DeleteGitComment(id);
+      gitComments = gitComments.filter((c) => c.id !== id);
+      if (focusedCommentId === id) focusedCommentId = null;
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleClearResolvedGitComments = async (): Promise<void> => {
+    const proj = activeProject;
+    if (!proj) return;
+    try {
+      await ClearResolvedGitComments(proj.id);
+      gitComments = gitComments.filter((c) => c.status !== 'resolved');
+      notify('ok', 'Cleared resolved comments');
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const jumpToComment = async (c: GitComment): Promise<void> => {
+    const unstagedMatch = unstagedFiles.find((f) => sameCommentPath(f.path, c.filePath));
+    const stagedMatch = stagedFiles.find((f) => sameCommentPath(f.path, c.filePath));
+    const match = unstagedMatch
+      ? { path: unstagedMatch.path, staged: false }
+      : stagedMatch
+        ? { path: stagedMatch.path, staged: true }
+        : null;
+
+    if (!match) {
+      notify('ok', `${c.filePath} has no uncommitted diff - comment is still visible to agents.`);
+      return;
+    }
+
+    if (selectedFile?.path !== match.path || Boolean(selectedFile?.staged) !== match.staged) {
+      await selectChangedFile(match.path, match.staged);
+    }
+    // Clear then set so clicking the same comment repeatedly re-scrolls to it.
+    focusedCommentId = null;
+    queueMicrotask(() => {
+      focusedCommentId = c.id;
+    });
+  };
+
   const refreshChangesOnly = async (): Promise<void> => {
     const proj = activeProject;
     if (!proj) return;
@@ -412,6 +601,7 @@
     const [info] = await Promise.all([
       GetRepoInfo(proj.id, wd).catch(() => null),
       loadChanges(),
+      loadGitComments(),
     ]);
     if (seq !== refreshSeq) return;
     if (info) {
@@ -446,7 +636,9 @@
       // On the default Changes tab, kick off local status/diff in parallel with GetRepoInfo at t=0.
       // Never invoke GitHub CLI (`gh`) on local git tabs — only when opening PRs/Issues/Actions.
       const changesTask = tab === 'changes' ? loadChanges() : null;
+      const commentsTask = loadGitComments();
       const info = await GetRepoInfo(proj.id, wd);
+      await commentsTask;
       if (seq !== refreshSeq) return;
       repoInfo = info ?? null;
       gitRevision += 1;
@@ -1278,6 +1470,7 @@
         {:else}
           {@const f = node.file}
           {@const m = fileStatusMeta(f.status)}
+          {@const openFileComments = openCommentCountForPath(openCommentsByFile, f.path)}
           <div
             class="file-row"
             class:selected={selectedFile?.path === f.path && Boolean(selectedFile?.staged) === staged}
@@ -1286,6 +1479,11 @@
             <button type="button" class="file-pick" onclick={() => void selectChangedFile(f.path, staged)}>
               <span class="st-tag" style="color: {m.color}">{m.short}</span>
               <span class="f-path" title={f.path}>{node.name}</span>
+              {#if openFileComments > 0}
+                <span class="file-c-badge" title={`${openFileComments} open agent comment${openFileComments === 1 ? '' : 's'}`}>
+                  {openFileComments}
+                </span>
+              {/if}
             </button>
             {#if staged}
               <button type="button" class="row-ico" title="Unstage" onclick={() => void unstagePaths([f.path])}>−</button>
@@ -1404,6 +1602,108 @@
               {/if}
             </div>
 
+            <!-- Local Agent Comments -->
+            <div class="rail-section comments-section">
+              <div class="rail-toggle-row">
+                <button
+                  type="button"
+                  class="rail-toggle"
+                  class:open={commentsExpanded}
+                  aria-expanded={commentsExpanded}
+                  onclick={() => (commentsCollapsedOverride = commentsExpanded)}
+                >
+                  <svg class="rail-chev" class:open={commentsExpanded} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                    <path d="M4.25 2.5L7.75 6L4.25 9.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <span>AGENT COMMENTS</span>
+                  {#if openChangesComments.length > 0}
+                    <span class="rail-count-pill">{openChangesComments.length}</span>
+                  {/if}
+                </button>
+                {#if commentsExpanded && resolvedChangesComments.length > 0}
+                  <div class="comments-rail-controls">
+                    <button
+                      type="button"
+                      class="rail-mini-toggle"
+                      class:active={showResolvedComments}
+                      title={showResolvedComments ? 'Show open comments only' : 'Include resolved comments'}
+                      onclick={() => (showResolvedComments = !showResolvedComments)}
+                    >
+                      {showResolvedComments ? 'ALL' : `+${resolvedChangesComments.length}`}
+                    </button>
+                    <IconButton
+                      compact
+                      icon="clear"
+                      label="Clear resolved comments"
+                      onclick={() => void handleClearResolvedGitComments()}
+                    />
+                  </div>
+                {/if}
+              </div>
+
+              {#if commentsExpanded}
+                {#if visibleSidebarComments.length === 0}
+                  <div class="rail-empty">
+                    {resolvedChangesComments.length > 0
+                      ? 'All comments resolved'
+                      : 'Hover any diff line and click + to add a comment for agents'}
+                  </div>
+                {:else}
+                  <div class="comments-rail-list">
+                    {#each visibleSidebarComments as c (c.id)}
+                      {@const split = splitDisplayPath(c.filePath)}
+                      {@const isResolved = c.status === 'resolved'}
+                      <div class="comment-rail-row" class:resolved={isResolved}>
+                        <button
+                          type="button"
+                          class="comment-rail-pick"
+                          title={`${c.filePath} (${formatCommentAnchor(c)})\n${c.body}`}
+                          onclick={() => void jumpToComment(c)}
+                        >
+                          <div class="comment-rail-top">
+                            <span class="rail-c-dot" class:resolved={isResolved} aria-hidden="true"></span>
+                            <span class="comment-rail-file">{split.name}</span>
+                            <span class="comment-rail-anchor">{formatCommentAnchor(c)}</span>
+                          </div>
+                          <div class="comment-rail-body">{compactCommentSnippet(c.body, 74)}</div>
+                          {#if isResolved && c.resolutionNote}
+                            <div class="comment-rail-res">
+                              {c.resolvedBy === 'agent' ? 'Agent: ' : ''}{compactCommentSnippet(c.resolutionNote, 66)}
+                            </div>
+                          {/if}
+                        </button>
+                        <div class="comment-rail-acts">
+                          {#if isResolved}
+                            <IconButton
+                              compact
+                              icon="reset"
+                              label="Reopen comment"
+                              onclick={() => void handleReopenGitComment(c.id)}
+                            />
+                          {:else}
+                            <IconButton
+                              compact
+                              icon="resolve"
+                              label="Resolve comment"
+                              onclick={() => void handleResolveGitComment(c.id)}
+                            />
+                          {/if}
+                          <button
+                            type="button"
+                            class="row-ico danger"
+                            title="Delete comment"
+                            onclick={() => void handleDeleteGitComment(c.id)}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+              {/if}
+            </div>
+
             <!-- Stashes (collapsed by default) -->
             <div class="rail-section stash-section">
               <button
@@ -1489,10 +1789,21 @@
             {#if loadingDiff}
               <div class="pane-msg">Loading diff...</div>
             {:else if activeFileDiff}
-              <GitDiffViewer diffs={[activeFileDiff]} collapsible={false} />
+              <GitDiffViewer
+                diffs={[activeFileDiff]}
+                collapsible={false}
+                commentable={true}
+                comments={changesComments}
+                {focusedCommentId}
+                onCreateComment={(draft) => handleCreateGitComment(draft, 0)}
+                onUpdateComment={handleUpdateGitComment}
+                onResolveComment={handleResolveGitComment}
+                onReopenComment={handleReopenGitComment}
+                onDeleteComment={handleDeleteGitComment}
+              />
             {:else}
               <div class="pane-msg">
-                {wtStatus?.files?.length ? 'Select a changed file to view its diff.' : 'Working tree is clean — no uncommitted changes.'}
+                {wtStatus?.files?.length ? 'Select a changed file to view its diff.' : 'Working tree is clean - no uncommitted changes.'}
               </div>
             {/if}
           </main>
@@ -1652,6 +1963,11 @@
                     </button>
                     <button type="button" class="stab" class:active={prDetailSubTab === 'files'} onclick={() => (prDetailSubTab = 'files')}>
                       FILES CHANGED ({prDetail.diffs?.length ?? 0})
+                      {#if openActivePRCommentsCount > 0}
+                        <span class="stab-local-badge" title={`${openActivePRCommentsCount} local agent comment${openActivePRCommentsCount === 1 ? '' : 's'} (not posted to PR)`}>
+                          {openActivePRCommentsCount}
+                        </span>
+                      {/if}
                     </button>
                   </div>
                 </div>
@@ -1694,7 +2010,19 @@
                     </div>
                   </form>
                 {:else}
-                  <GitDiffViewer diffs={prDetail.diffs ?? []} emptyMessage="No file diff available for this PR." />
+                  <GitDiffViewer
+                    diffs={prDetail.diffs ?? []}
+                    emptyMessage="No file diff available for this PR."
+                    commentable={true}
+                    localOnlyNotice={true}
+                    comments={activePRComments}
+                    onCreateComment={(draft) =>
+                      handleCreateGitComment(draft, pr.number, pr.headRefName)}
+                    onUpdateComment={handleUpdateGitComment}
+                    onResolveComment={handleResolveGitComment}
+                    onReopenComment={handleReopenGitComment}
+                    onDeleteComment={handleDeleteGitComment}
+                  />
                 {/if}
               {:else}
                 <div class="pane-msg">Select a pull request to view checks, discussion, and file diffs.</div>
@@ -3527,6 +3855,204 @@
       opacity: 1;
       transform: translateY(0) scale(1);
     }
+  }
+
+  .file-c-badge {
+    margin-left: auto;
+    flex: 0 0 auto;
+    min-width: 16px;
+    height: 15px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: rgba(250, 204, 21, 0.14);
+    color: #fde047;
+    font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+    font-size: 9.5px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .comments-section {
+    padding-top: 10px;
+  }
+
+  .rail-toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+  }
+
+  .rail-count-pill {
+    margin-left: 2px;
+    min-width: 16px;
+    height: 15px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: rgba(250, 204, 21, 0.15);
+    color: #fde047;
+    font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0;
+    text-shadow: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .comments-rail-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex: 0 0 auto;
+  }
+
+  .rail-mini-toggle {
+    border: none;
+    background: transparent;
+    color: #52525b;
+    font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    padding: 2px 5px;
+    border-radius: 4px;
+    cursor: pointer;
+    transition: color 120ms ease, background-color 120ms ease;
+  }
+
+  .rail-mini-toggle:hover,
+  .rail-mini-toggle.active {
+    color: #d4d4d8;
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  .comments-rail-list {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding-top: 2px;
+  }
+
+  .comment-rail-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 4px;
+    padding: 5px 5px 5px 6px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.015);
+    transition: background 120ms ease;
+  }
+
+  .comment-rail-row:hover {
+    background: rgba(255, 255, 255, 0.045);
+  }
+
+  .comment-rail-row.resolved {
+    opacity: 0.72;
+  }
+
+  .comment-rail-pick {
+    flex: 1 1 auto;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    padding: 0;
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .comment-rail-top {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .rail-c-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    flex: 0 0 auto;
+    background: #facc15;
+    box-shadow: 0 0 5px rgba(250, 204, 21, 0.45);
+  }
+
+  .rail-c-dot.resolved {
+    background: #4ade80;
+    box-shadow: none;
+  }
+
+  .comment-rail-file {
+    font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+    font-size: 10.5px;
+    color: #d4d4d8;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .comment-rail-anchor {
+    font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+    font-size: 9.5px;
+    color: #71717a;
+    flex: 0 0 auto;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .comment-rail-body {
+    font-size: 11px;
+    color: #a1a1aa;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .comment-rail-res {
+    font-size: 10px;
+    color: #4ade80;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .comment-rail-acts {
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    flex: 0 0 auto;
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+
+  .comment-rail-row:hover .comment-rail-acts,
+  .comment-rail-row:focus-within .comment-rail-acts {
+    opacity: 1;
+  }
+
+  .comment-rail-row:hover .row-ico,
+  .comment-rail-row:focus-within .row-ico {
+    opacity: 1;
+  }
+
+  .stab-local-badge {
+    margin-left: 5px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: rgba(250, 204, 21, 0.16);
+    color: #fde047;
+    font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+    font-size: 9.5px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
   }
 
   /* Sleek dark scrollbars */

@@ -12,7 +12,7 @@
     open = false,
     items = [],
     busyApprovalIds = {},
-    onSelectChat,
+    onSelectNotification,
     onResolveApproval,
     onDismiss,
     onClearPassive,
@@ -21,7 +21,7 @@
     open?: boolean;
     items: AppNotification[];
     busyApprovalIds?: Record<string, boolean>;
-    onSelectChat: (chatId: string) => void;
+    onSelectNotification: (item: AppNotification) => void;
     onResolveApproval: (approvalId: string, approved: boolean) => void;
     onDismiss: (id: string) => void;
     onClearPassive: () => void;
@@ -117,9 +117,7 @@
               class="card-main"
               tabindex={open ? 0 : -1}
               disabled={!item.chatId}
-              onclick={() => {
-                if (item.chatId) onSelectChat(item.chatId);
-              }}
+              onclick={() => onSelectNotification(item)}
             >
               <div class="card-meta">
                 <span class="led-dot" aria-hidden="true"></span>
@@ -154,6 +152,9 @@
                 {/if}
               {:else}
                 <div class="card-title">{contextLabel(item)}</div>
+                {#if item.outputFile}
+                  <div class="card-context" title={item.outputFile}>Show in Explorer · {item.outputFile.split(/[\\/]/).pop()}</div>
+                {/if}
               {/if}
 
               {#if item.kind === 'approval' || item.kind === 'question'}

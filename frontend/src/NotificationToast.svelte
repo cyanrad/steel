@@ -6,14 +6,14 @@
   let {
     items = [],
     busyApprovalIds = {},
-    onSelectChat,
+    onSelectNotification,
     onResolveApproval,
     onDismissToast,
     onHoverChange,
   }: {
     items: AppNotification[];
     busyApprovalIds?: Record<string, boolean>;
-    onSelectChat: (chatId: string) => void;
+    onSelectNotification: (item: AppNotification) => void;
     onResolveApproval: (approvalId: string, approved: boolean) => void;
     onDismissToast: (id: string) => void;
     onHoverChange?: (id: string, hovering: boolean) => void;
@@ -48,10 +48,7 @@
               type="button"
               class="toast-main"
               disabled={!item.chatId}
-              onclick={() => {
-                onDismissToast(item.id);
-                if (item.chatId) onSelectChat(item.chatId);
-              }}
+              onclick={() => onSelectNotification(item)}
             >
               <div class="toast-meta">
                 <span class="led-dot" aria-hidden="true"></span>
@@ -87,6 +84,9 @@
                 {/if}
               {:else}
                 <div class="toast-title">{contextLabel(item)}</div>
+                {#if item.outputFile}
+                  <div class="toast-context" title={item.outputFile}>Show in Explorer · {item.outputFile.split(/[\\/]/).pop()}</div>
+                {/if}
               {/if}
             </button>
 

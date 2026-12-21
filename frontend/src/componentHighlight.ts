@@ -80,6 +80,68 @@ for (const name of ['hcl', 'prisma']) {
   }));
 }
 
+// Godot GDScript (Godot 3 & 4) grammar for Git diffs.
+hljs.registerLanguage('gdscript', () => ({
+  disableAutodetect: true,
+  keywords: {
+    keyword:
+      'and as assert await break breakpoint class class_name const continue elif else enum extends ' +
+      'for func if in is match not or pass preload return self signal static super trait var void while yield ' +
+      'export onready tool setget master puppet remote remotesync mastersync puppetsync sync',
+    literal: 'true false null PI TAU INF NAN',
+    type:
+      'bool int float String StringName NodePath Vector2 Vector2i Vector3 Vector3i Vector4 Vector4i ' +
+      'Rect2 Rect2i Transform2D Transform3D Basis Quaternion Plane AABB Projection Color RID Object ' +
+      'Callable Signal Array Dictionary Variant PackedByteArray PackedInt32Array PackedInt64Array ' +
+      'PackedFloat32Array PackedFloat64Array PackedStringArray PackedVector2Array PackedVector3Array PackedColorArray ' +
+      'Node Node2D Node3D Control CanvasItem Resource RefCounted PackedScene SceneTree Tween Timer ' +
+      'Camera2D Camera3D CharacterBody2D CharacterBody3D RigidBody2D RigidBody3D Area2D Area3D ' +
+      'StaticBody2D StaticBody3D Sprite2D Sprite3D MeshInstance3D AnimationPlayer AudioStreamPlayer ' +
+      'Label Button Texture2D ShaderMaterial',
+    built_in:
+      'abs absf absi acos acosh asin asinh atan atan2 atanh bezier_derivative bezier_interpolate ' +
+      'bytes_to_var bytes_to_var_with_objects ceil ceilf ceili clamp clampf clampi cos cosh ' +
+      'cubic_interpolate cubic_interpolate_angle cubic_interpolate_angle_in_time cubic_interpolate_in_time ' +
+      'db_to_linear deg_to_rad ease error_string exp floor floorf floori fmod fposmod hash ' +
+      'instance_from_id inverse_lerp is_equal_approx is_finite is_inf is_instance_id_valid ' +
+      'is_instance_valid is_nan is_same is_zero_approx len lerp lerp_angle lerpf linear_to_db ' +
+      'load log max maxf maxi min minf mini move_toward nearest_po2 pingpong posmod pow print ' +
+      'print_debug print_rich print_verbose printerr printraw prints printt push_error push_warning ' +
+      'rad_to_deg rand_from_seed randf randf_range randfn randi randi_range randomize range remap ' +
+      'rid_allocate_id rid_from_int64 round roundf roundi seed sign signf signi sin sinh smoothstep ' +
+      'snapped snappedf snappedi sqrt step_decimals str str_to_var tan tanh type_convert type_exists ' +
+      'type_string typeof var_to_bytes var_to_bytes_with_objects var_to_str weakref wrap wrapf wrapi',
+  },
+  contains: [
+    hljs.HASH_COMMENT_MODE,
+    { scope: 'meta', match: /@[A-Za-z_]\w*/ },
+    { scope: 'string', begin: /"""/, end: /"""/, contains: [hljs.BACKSLASH_ESCAPE] },
+    { scope: 'string', begin: /'''/, end: /'''/, contains: [hljs.BACKSLASH_ESCAPE] },
+    { scope: 'string', begin: /[rR&^]?"/, end: /"/, contains: [hljs.BACKSLASH_ESCAPE] },
+    { scope: 'string', begin: /[rR&^]?'/, end: /'/, contains: [hljs.BACKSLASH_ESCAPE] },
+    {
+      scope: 'variable',
+      match: /[$%](?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z0-9_/.]+)/,
+    },
+    {
+      scope: 'number',
+      match: /\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d[\d_]*)?)\b|\.\d[\d_]*(?:[eE][+-]?\d[\d_]*)?\b/,
+    },
+    {
+      match: [/\b(?:func|signal)\b/, /\s+/, /[A-Za-z_]\w*/],
+      scope: { 1: 'keyword', 3: 'title.function' } as Record<number, string>,
+    },
+    {
+      match: [/\b(?:class_name|class|extends)\b/, /\s+/, /[A-Za-z_]\w*/],
+      scope: { 1: 'keyword', 3: 'title.class' } as Record<number, string>,
+    },
+    {
+      match: [/(?:->)\s*/, /[A-Z][A-Za-z0-9_]*/],
+      scope: { 2: 'type' } as Record<number, string>,
+    },
+  ],
+}));
+
 const render = (code: string, language: string): string =>
   hljs.highlight(code, { language, ignoreIllegals: true }).value;
 

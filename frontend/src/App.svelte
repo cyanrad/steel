@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { Dialogs, Events } from '@wailsio/runtime';
-  import { ListProviders, ResolveApproval } from '../bindings/steel/internal/agent/runner.js';
+  import { ListProviders, ResolveApproval, RevealCompletionFile } from '../bindings/steel/internal/agent/runner.js';
   import type { ProviderOption } from '../bindings/steel/internal/agent/models.js';
   import {
     GetChat,
@@ -479,6 +479,23 @@
     openChatRequest = { chatId, nonce: ++nextOpenChatNonce };
   };
 
+  const handleDismissNotification = (id: string): void => {
+    dismissToast(id);
+    notifications = dismissNotification(notifications, id);
+  };
+
+  const handleSelectNotification = (item: AppNotification): void => {
+    if (item.kind === 'done') {
+      handleDismissNotification(item.id);
+      if (item.outputFile) {
+        notificationsOpen = false;
+        void RevealCompletionFile(item.chatId, item.outputFile).catch(() => handleSelectHistoryChat(item.chatId));
+        return;
+      }
+    }
+    handleSelectHistoryChat(item.chatId);
+  };
+
   // History "+" and Ctrl+N share the same composer reset, even from another tab.
   const handleNewChatInProject = (projectId: string): void => {
     const project = projects.find((p) => p.id === projectId);
@@ -572,12 +589,9 @@
   open={notificationsOpen}
   items={visibleNotifications}
   {busyApprovalIds}
-  onSelectChat={handleSelectHistoryChat}
+  onSelectNotification={handleSelectNotification}
   onResolveApproval={(id, approved) => void handleResolveNotificationApproval(id, approved)}
-  onDismiss={(id) => {
-    dismissToast(id);
-    notifications = dismissNotification(notifications, id);
-  }}
+  onDismiss={handleDismissNotification}
   onClearPassive={() => (notifications = clearPassiveNotifications(notifications))}
   onClose={() => (notificationsOpen = false)}
 />
@@ -585,7 +599,7 @@
 <NotificationToast
   items={activeToasts}
   {busyApprovalIds}
-  onSelectChat={handleSelectHistoryChat}
+  onSelectNotification={handleSelectNotification}
   onResolveApproval={(id, approved) => void handleResolveNotificationApproval(id, approved)}
   onDismissToast={dismissToast}
   onHoverChange={handleToastHoverChange}

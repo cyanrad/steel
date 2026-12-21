@@ -140,6 +140,7 @@ func TestMCPProtocolAndProjectTicketTools(t *testing.T) {
 		"list_project_pages", "get_project_page", "upsert_project_page",
 		"append_project_page", "search_project_pages", "delete_project_page",
 		"list_tickets", "get_ticket", "create_ticket", "update_ticket", "delete_ticket",
+		"list_git_comments", "resolve_git_comment",
 		"list_active_threads", "get_thread_context", "get_file_context", "write_file_context", "release_file_lock",
 		"ask_user", "update_checklist", "request_tool",
 	} {

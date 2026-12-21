@@ -34,6 +34,7 @@ export interface AppNotification {
   reason?: string;
   // Done / error fields
   durationSeconds?: number;
+  outputFile?: string;
   errorMessage?: string;
 }
 
@@ -181,6 +182,7 @@ export const applyStreamEventToNotifications = (
       createdAt: nowMs,
       read: false,
       durationSeconds: ev.durationSeconds,
+      outputFile: ev.outputFile,
     };
     const filtered = list.filter((n) => n.id !== id);
     return trimPassive([nextItem, ...filtered]);

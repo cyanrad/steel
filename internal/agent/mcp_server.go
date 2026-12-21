@@ -661,6 +661,50 @@ func steelMCPTools() []mcpToolDef {
 				},
 			},
 		},
+		{
+			Name:        "list_git_comments",
+			Description: "List local PR-style inline git review comments left by the user in the Steel Git tab (agent-only; never posted to GitHub PRs). Defaults to open comments for the current project.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"project_id": map[string]any{
+						"type":        "string",
+						"description": "Optional project ID; defaults to the current Steel project.",
+					},
+					"status": map[string]any{
+						"type":        "string",
+						"enum":        []string{"open", "resolved", "all"},
+						"description": "Filter by status (default: open).",
+					},
+					"file_path": map[string]any{
+						"type":        "string",
+						"description": "Optional repo-relative file path to filter comments to a single file.",
+					},
+					"pr_number": map[string]any{
+						"type":        "integer",
+						"description": "Optional PR number filter (0 = local Changes tab only, >0 = specific PR diff; omit to return all).",
+					},
+				},
+			},
+		},
+		{
+			Name:        "resolve_git_comment",
+			Description: "Mark a local git review comment as resolved immediately (no approval required). Include a concise resolution_note describing what was done.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"comment_id"},
+				"properties": map[string]any{
+					"comment_id": map[string]any{
+						"type":        "string",
+						"description": "ID of the git comment returned by list_git_comments.",
+					},
+					"resolution_note": map[string]any{
+						"type":        "string",
+						"description": "Concise explanation of how the comment was addressed.",
+					},
+				},
+			},
+		},
 	}
 }
 
@@ -1462,6 +1506,74 @@ func (r *Runner) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		return mcpJSONResult(map[string]any{
 			"released": released,
 		})
+
+	case "list_git_comments":
+		var args struct {
+			ProjectID string `json:"project_id"`
+			Status    string `json:"status"`
+			FilePath  string `json:"file_path"`
+			PRNumber  *int   `json:"pr_number"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return mcpErrorResult("invalid arguments: " + err.Error())
+		}
+		projectID := strings.TrimSpace(args.ProjectID)
+		if projectID == "" {
+			projectID = callCtx.projectID
+		}
+		if projectID == "" {
+			return mcpErrorResult("project_id is required")
+		}
+		status := strings.TrimSpace(args.Status)
+		if status == "" {
+			status = string(store.GitCommentOpen)
+		}
+		comments, err := r.store.ListGitComments(projectID, status)
+		if err != nil {
+			return mcpErrorResult(err.Error())
+		}
+		normFilterPath := ""
+		if strings.TrimSpace(args.FilePath) != "" {
+			normFilterPath = store.NormalizeFileContextPath(r.projectFolderFor(projectID), args.FilePath)
+		}
+		if normFilterPath != "" || args.PRNumber != nil {
+			filtered := make([]store.GitComment, 0, len(comments))
+			for _, c := range comments {
+				if normFilterPath != "" && !strings.EqualFold(c.FilePath, normFilterPath) {
+					continue
+				}
+				if args.PRNumber != nil && c.PRNumber != *args.PRNumber {
+					continue
+				}
+				filtered = append(filtered, c)
+			}
+			comments = filtered
+		}
+		return mcpJSONResult(map[string]any{
+			"projectId": projectID,
+			"status":    status,
+			"count":     len(comments),
+			"comments":  comments,
+		})
+
+	case "resolve_git_comment":
+		var args struct {
+			CommentID      string `json:"comment_id"`
+			ResolutionNote string `json:"resolution_note"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return mcpErrorResult("invalid arguments: " + err.Error())
+		}
+		commentID := strings.TrimSpace(args.CommentID)
+		if commentID == "" {
+			return mcpErrorResult("comment_id is required")
+		}
+		resolved, err := r.store.ResolveGitComment(commentID, args.ResolutionNote, "agent")
+		if err != nil {
+			return mcpErrorResult(err.Error())
+		}
+		r.send(StreamEvent{Kind: "git_comments_changed", ProjectID: resolved.ProjectID})
+		return mcpJSONResult(resolved)
 
 	default:
 		return mcpErrorResult(fmt.Sprintf("unknown tool: %s", name))

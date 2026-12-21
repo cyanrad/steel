@@ -226,6 +226,28 @@ CREATE TABLE IF NOT EXISTS file_contexts (
 
 CREATE INDEX IF NOT EXISTS idx_file_contexts_lookup ON file_contexts(project_id, file_path COLLATE NOCASE, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_file_contexts_chat   ON file_contexts(project_id, chat_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS git_comments (
+	id              TEXT PRIMARY KEY,
+	project_id      TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+	work_dir        TEXT NOT NULL DEFAULT '',
+	branch          TEXT NOT NULL DEFAULT '',
+	pr_number       INTEGER NOT NULL DEFAULT 0,
+	file_path       TEXT NOT NULL,
+	side            TEXT NOT NULL DEFAULT 'new' CHECK (side IN ('old', 'new', 'file')),
+	start_line      INTEGER NOT NULL DEFAULT 0,
+	end_line        INTEGER NOT NULL DEFAULT 0,
+	line_content    TEXT NOT NULL DEFAULT '',
+	body            TEXT NOT NULL,
+	status          TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+	resolution_note TEXT NOT NULL DEFAULT '',
+	resolved_by     TEXT NOT NULL DEFAULT '',
+	resolved_at     TEXT NOT NULL DEFAULT '',
+	created_at      TEXT NOT NULL,
+	updated_at      TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_git_comments_project ON git_comments(project_id, status, file_path COLLATE NOCASE, start_line, created_at);
 `
 
 // Store owns the SQLite persistence layer and is registered directly as a Wails v3 service.
