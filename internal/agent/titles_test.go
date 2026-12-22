@@ -120,7 +120,7 @@ func TestDynamicChatTitle(t *testing.T) {
 		}
 		return "Updated title"
 	})
-	want := []titleModel{{"cursor", "gpt-6.3-astra-low", EffortLow}, {"claude", "sonnet", EffortMedium}}
+	want := []titleModel{{"cursor", "gpt-6.3-astra-low", EffortLow}, {"claude", "claude-sonnet-5-6", EffortMedium}}
 	if !slices.Equal(calls, want) {
 		t.Fatalf("got %+v, want %+v", calls, want)
 	}

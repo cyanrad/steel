@@ -357,6 +357,12 @@ var cursorModelPrefixes = map[string]string{
 	"neon":   "gemini-4-neon",
 }
 
+// claudeModelIDs pins Claude models to explicit IDs so runs use the newest release even when the
+// installed Claude Code's "opus"/"sonnet" aliases still point at an older one. Unlisted models use the alias.
+var claudeModelIDs = map[string]string{
+	"sonnet": "claude-sonnet-5-6",
+}
+
 // ResolveCLIModel validates the provider/model/effort tuple and returns the CLI --model identifier.
 func (r *Runner) ResolveCLIModel(providerID, modelID string, effort EffortLevel) (string, error) {
 	for _, p := range r.ListProviders() {
@@ -381,7 +387,13 @@ func (r *Runner) ResolveCLIModel(providerID, modelID string, effort EffortLevel)
 			}
 			for _, e := range m.Efforts {
 				if e == effort {
-					if p.ID == "claude" || p.ID == "openai" {
+					if p.ID == "claude" {
+						if id, ok := claudeModelIDs[m.ID]; ok {
+							return id, nil
+						}
+						return m.ID, nil
+					}
+					if p.ID == "openai" {
 						return m.ID, nil
 					}
 					return fmt.Sprintf("gemini-4-%s-%s", m.ID, e), nil
@@ -665,23 +677,8 @@ func (r *Runner) StartProjectPrompt(
 			args = append(args, "--resume", resumeConvID)
 		}
 	case "claude":
-		args = append(args,
-			"-p", effectivePrompt,
-			"--model", cliModel,
-			"--effort", string(effort),
-			"--output-format", "stream-json",
-			"--verbose",
-			"--include-partial-messages",
-			"--dangerously-skip-permissions",
-		)
-		if attachmentsDir != "" {
-			args = append(args, "--add-dir", attachmentsDir)
-		}
-		if computerDir != "" && !strings.EqualFold(computerDir, attachmentsDir) {
-			args = append(args, "--add-dir", computerDir)
-		}
-		args = append(args, mcpArgs...)
-		args = append(args, claudeSessionArgs(resumeConvID, forkSession, forkAt)...)
+		sessionArgs := claudeSessionArgs(resumeConvID, forkSession, forkAt)
+		args = append(args, buildClaudeArgs(effectivePrompt, cliModel, effort, attachmentsDir, computerDir, mcpArgs, sessionArgs)...)
 	default:
 		args = append(args,
 			"-p", effectivePrompt,
@@ -710,6 +707,9 @@ func (r *Runner) StartProjectPrompt(
 		cmd.Stdin = strings.NewReader(effectivePrompt)
 	}
 	env := os.Environ()
+	if providerID == "claude" {
+		env = claudeEnvironment(env)
+	}
 	if dataDir := r.store.DataDir(); dataDir != "" {
 		env = append(env, "STEEL_HOME="+dataDir)
 	}
@@ -1205,6 +1205,33 @@ func resolveRunError(streamErr, stderrText string, rawLines []string, scanErr, w
 		return waitErr.Error()
 	}
 	return "Agent run failed"
+}
+
+const claudeCodingGuidance = "Prefer focused patches and compact, table-driven regression tests. Handle equivalent inputs consistently unless specified otherwise. Verify behavior and edge cases. Keep progress and final summaries brief."
+
+func buildClaudeArgs(prompt, model string, effort EffortLevel, attachmentsDir, computerDir string, mcpArgs, sessionArgs []string) []string {
+	args := []string{
+		"-p", prompt,
+		"--model", model,
+		"--effort", string(effort),
+		"--output-format", "stream-json",
+		"--verbose",
+		"--include-partial-messages",
+		"--dangerously-skip-permissions",
+	}
+	if attachmentsDir != "" {
+		args = append(args, "--add-dir", attachmentsDir)
+	}
+	if computerDir != "" && !strings.EqualFold(computerDir, attachmentsDir) {
+		args = append(args, "--add-dir", computerDir)
+	}
+	args = append(args, mcpArgs...)
+	args = append(args, sessionArgs...)
+	// Only this model and effort have been benchmarked with the guidance.
+	if model == "claude-sonnet-5-6" && effort == EffortMedium {
+		args = append(args, "--append-system-prompt", claudeCodingGuidance)
+	}
+	return args
 }
 
 func claudeSessionArgs(resumeID, forkSession, forkAt string) []string {

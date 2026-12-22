@@ -10,6 +10,8 @@ import (
 // exeSuffix is appended to bare CLI names when probing well-known install locations.
 const exeSuffix = ""
 
+func claudeEnvironment(env []string) []string { return env }
+
 // configureChildProcess starts the child in its own process group so killProcessTree can reach its descendants.
 func configureChildProcess(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

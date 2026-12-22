@@ -120,10 +120,10 @@ type hookResponse struct {
 type threadCoordinator struct {
 	mu               sync.Mutex
 	notifyCh         chan struct{}
-	threads          map[string]*registeredThread // runID -> thread
-	fileLocks        map[string]*fileLease        // projectID + "\x00" + lockKey -> lease
+	threads          map[string]*registeredThread  // runID -> thread
+	fileLocks        map[string]*fileLease         // projectID + "\x00" + lockKey -> lease
 	shellBarriers    map[string]*shellBarrierLease // projectID -> barrier
-	recentTouches    map[string]recentFileTouch   // projectID + "\x00" + lockKey -> last touch
+	recentTouches    map[string]recentFileTouch    // projectID + "\x00" + lockKey -> last touch
 	fileWaitTimeout  time.Duration
 	shellWaitTimeout time.Duration
 }
@@ -710,6 +710,56 @@ func (c *threadCoordinator) acquireShellBarrier(ctx context.Context, scope, runI
 	}
 }
 
+// Claude HTTP hooks deliver the same tool events as command hooks, without
+// starting a shell and Node process for each pre/post notification.
+func (r *Runner) handleClaudeHook(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var event struct {
+		Name  string         `json:"hook_event_name"`
+		Tool  string         `json:"tool_name"`
+		ID    string         `json:"tool_use_id"`
+		Input map[string]any `json:"tool_input"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&event); err != nil || event.Tool == "" {
+		writeJSONError(w, http.StatusBadRequest, "invalid Claude hook")
+		return
+	}
+	payload := r.enrichHookRequest(req, hookRequest{
+		Provider: "claude", ToolName: event.Tool, ToolCallID: event.ID, ToolInput: event.Input,
+	})
+	if payload.RunID == "" || payload.ProjectID == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing Claude hook context")
+		return
+	}
+	folder := r.projectFolderFor(payload.ProjectID)
+	switch event.Name {
+	case "PreToolUse":
+		payload.Event = "pre"
+		res := r.coordinator.HandlePreTool(req.Context(), payload, folder, r.store)
+		output := map[string]string{"hookEventName": event.Name, "permissionDecision": res.Decision}
+		if res.Reason != "" {
+			output["permissionDecisionReason"] = res.Reason
+		}
+		if res.AdditionalContext != "" {
+			output["additionalContext"] = res.AdditionalContext
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"hookSpecificOutput": output})
+	case "PostToolUse", "PostToolUseFailure":
+		payload.Event = "post"
+		payload.Failed = event.Name == "PostToolUseFailure"
+		r.coordinator.HandlePostTool(payload, folder)
+		if !payload.Failed && isMutatingFileToolName(payload.ToolName) {
+			r.noteDiagramEdit(payload.ProjectID, payload.RunID, payload.ToolInput)
+		}
+		writeJSON(w, http.StatusOK, struct{}{})
+	default:
+		writeJSONError(w, http.StatusBadRequest, "unknown Claude hook")
+	}
+}
+
 func (r *Runner) handleHookPreTool(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -788,7 +838,7 @@ func isMutatingFileToolName(name string) bool {
 
 func isShellToolName(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "shell", "bash", "run_command", "terminal", "execute_command",
+	case "shell", "bash", "powershell", "run_command", "terminal", "execute_command",
 		"exec_command", "shell_command", "command_execution":
 		return true
 	default:

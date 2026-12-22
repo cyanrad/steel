@@ -37,8 +37,12 @@ func TestResolveCLIModelAndEffortMatrix(t *testing.T) {
 	if got, err := r.ResolveCLIModel("claude", "opus", EffortMax); err != nil || got != "opus" {
 		t.Fatalf("ResolveCLIModel(claude, opus, max) = %q, err=%v", got, err)
 	}
-	if got, err := r.ResolveCLIModel("claude", "sonnet", EffortXHigh); err != nil || got != "sonnet" {
+	if got, err := r.ResolveCLIModel("claude", "sonnet", EffortXHigh); err != nil || got != "claude-sonnet-5-6" {
 		t.Fatalf("ResolveCLIModel(claude, sonnet, xhigh) = %q, err=%v", got, err)
+	}
+
+	if got, err := r.ResolveCLIModel("claude", "haiku", EffortLow); err != nil || got != "haiku" {
+		t.Fatalf("ResolveCLIModel(claude, haiku, low) = %q, err=%v", got, err)
 	}
 
 	invalid := []struct {
@@ -178,6 +182,85 @@ func TestParseCursorStreamLine(t *testing.T) {
 	ev, ok = parseCursorStreamLine("r", `{"type":"result","subtype":"error","is_error":true,"result":"boom","session_id":"s1"}`)
 	if !ok || ev.Kind != "error" || ev.Error != "boom" {
 		t.Fatalf("unexpected error event: %+v ok=%v", ev, ok)
+	}
+}
+
+func TestBuildClaudeArgs(t *testing.T) {
+	const prompt = "Fix the booking rules.\nRun the tests."
+	base := []string{
+		"-p", prompt, "--model", "claude-opus-5-5", "--effort", "high",
+		"--output-format", "stream-json", "--verbose", "--include-partial-messages",
+		"--dangerously-skip-permissions",
+	}
+	mcp := []string{"--mcp-config", "mcp config.json", "--settings", "hooks.json"}
+	sonnet := buildClaudeArgs(prompt, "claude-sonnet-5-6", EffortMedium, "", "", mcp, []string{"--resume", "child"})
+	want := slices.Clone(base)
+	want[3], want[5] = "claude-sonnet-5-6", "medium"
+	want = append(want, mcp...)
+	want = append(want, "--resume", "child", "--append-system-prompt", claudeCodingGuidance)
+	if !slices.Equal(sonnet, want) {
+		t.Fatalf("Sonnet medium: got %q, want %q", sonnet, want)
+	}
+	if slices.Contains(buildClaudeArgs(prompt, "claude-sonnet-5-6", EffortHigh, "", "", nil, nil), "--append-system-prompt") {
+		t.Fatal("guidance unexpectedly applied to high effort")
+	}
+	for _, tc := range []struct {
+		name, attachments, computer string
+		mcp, session, want          []string
+	}{
+		{"fresh", "", "", nil, nil, nil},
+		{"resume", "files", "FILES", mcp, claudeSessionArgs("child", "", ""),
+			[]string{"--add-dir", "files", "--mcp-config", "mcp config.json", "--settings", "hooks.json", "--resume", "child"}},
+		{"fork", "files", "screens", mcp, claudeSessionArgs("stale", "parent", "point"),
+			[]string{"--add-dir", "files", "--add-dir", "screens", "--mcp-config", "mcp config.json", "--settings", "hooks.json",
+				"--resume", "parent", "--fork-session", "--resume-session-at", "point"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := buildClaudeArgs(prompt, "claude-opus-5-5", EffortHigh, tc.attachments, tc.computer, tc.mcp, tc.session)
+			if want := slices.Concat(base, tc.want); !slices.Equal(got, want) {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestClaudeSummarizedThinkingStream(t *testing.T) {
+	var point string
+	var events []StreamEvent
+	for _, line := range []string{
+		`{"type":"system","subtype":"init","session_id":"child"}`,
+		`{"type":"stream_event","session_id":"child","event":{"type":"content_block_start","content_block":{"type":"thinking","thinking":""}}}`,
+		`{"type":"stream_event","session_id":"child","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"Checking boundaries."}}}`,
+		`{"type":"stream_event","session_id":"child","event":{"type":"content_block_delta","delta":{"type":"signature_delta","signature":"opaque"}}}`,
+		`{"type":"assistant","session_id":"child","uuid":"a1","message":{"content":[{"type":"thinking","thinking":"Checking boundaries."}]}}`,
+		`{"type":"assistant","session_id":"child","uuid":"a2","message":{"content":[{"type":"tool_use","id":"todo","name":"TodoWrite","input":{"todos":[{"content":"Test","status":"in_progress"}]}}]}}`,
+		`{"type":"assistant","session_id":"child","uuid":"a3","message":{"content":[{"type":"tool_use","id":"tool","name":"Bash","input":{"command":"python -m pytest"}}]}}`,
+		`{"type":"user","session_id":"child","message":{"content":[{"type":"tool_result","tool_use_id":"tool","content":"5 passed"}]}}`,
+		`{"type":"stream_event","session_id":"child","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Fixed."}}}`,
+		`{"type":"assistant","session_id":"child","uuid":"a4","message":{"content":[{"type":"text","text":"Fixed."}]}}`,
+		`{"type":"result","subtype":"success","session_id":"child","result":"Fixed.","duration_ms":1250}`,
+	} {
+		got, ok := parseProviderStreamLines("claude", "r", line, &point)
+		if !ok {
+			t.Fatalf("unrecognized event %s", line)
+		}
+		events = append(events, got...)
+	}
+	var kinds []string
+	for _, ev := range events {
+		kinds = append(kinds, ev.Kind)
+		if ev.ConversationID != "child" {
+			t.Fatalf("wrong session: %+v", ev)
+		}
+	}
+	want := []string{"init", "block_start", "thinking", "checklist", "tool_start", "tool_done", "text", "done"}
+	if !slices.Equal(kinds, want) {
+		t.Fatalf("got %v, want %v", kinds, want)
+	}
+	if events[2].Delta != "Checking boundaries." || events[3].Checklist.Items[0].Text != "Test" ||
+		events[4].StepIndex != events[5].StepIndex || events[5].ToolOutput != "5 passed" ||
+		events[6].Delta != "Fixed." || events[7].DurationSeconds != 1.25 || point != "a4" {
+		t.Fatalf("unexpected stream: %+v, point %q", events, point)
 	}
 }
 

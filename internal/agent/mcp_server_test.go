@@ -488,8 +488,32 @@ func TestPrepareProviderMCPConfigsAndCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read claude settings: %v", err)
 	}
-	if !strings.Contains(string(rawClaudeSettings), `"PreToolUse"`) || !strings.Contains(string(rawClaudeSettings), "steel-hook.mjs") {
-		t.Fatalf("unexpected claude settings contents:\n%s", string(rawClaudeSettings))
+	var config struct {
+		Hooks map[string][]struct {
+			Matcher string
+			Hooks   []struct {
+				Type, URL, OnFailure string
+				Headers              map[string]string
+				Timeout              int
+			}
+		}
+	}
+	if err := json.Unmarshal(rawClaudeSettings, &config); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []string{"PreToolUse", "PostToolUse", "PostToolUseFailure"} {
+		entries := config.Hooks[event]
+		if len(entries) != 1 || len(entries[0].Hooks) != 1 || entries[0].Matcher != "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell" {
+			t.Fatalf("missing Claude %s hook: %v", event, entries)
+		}
+		h := entries[0].Hooks[0]
+		if h.Type != "http" || h.URL != strings.TrimRight(bridgeURL, "/")+"/hook/claude" ||
+			h.Headers["X-Steel-Run"] != "run-c" || h.Headers["X-Steel-Project"] != "proj-1" || h.Headers["X-Steel-Chat"] != "chat-1" {
+			t.Fatalf("wrong Claude %s destination: %+v", event, h)
+		}
+		if event == "PreToolUse" && (h.OnFailure != "block" || h.Timeout != 70) {
+			t.Fatalf("expected lock enforcement: %+v", h)
+		}
 	}
 	claudeCleanup()
 	if _, err := os.Stat(claudeArgs[1]); !os.IsNotExist(err) {

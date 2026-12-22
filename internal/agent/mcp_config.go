@@ -96,7 +96,7 @@ func buildMCPHeadersWithOptions(projectID, runID, chatID string, computerUse boo
 	return headers
 }
 
-// steelHookScriptSource is a zero-dependency Node.js CLI hook shim shared across Claude,
+// steelHookScriptSource is a zero-dependency Node.js CLI hook shim shared across Codex,
 // Cursor, and Gemini (agy). It forwards PreToolUse/PostToolUse events to Steel's loopback
 // bridge so mutating file edits and shell commands are guarded by hard cross-thread locks.
 const steelHookScriptSource = `#!/usr/bin/env node
@@ -357,7 +357,10 @@ func prepareProviderMCPWithComputer(dataDir, providerID, bridgeURL, projectID, r
 		baseDir = os.TempDir()
 	}
 	mcpDir := filepath.Join(baseDir, "mcp")
-	hookScriptPath, _ := ensureHookScript(mcpDir)
+	hookScriptPath := ""
+	if providerID != "claude" {
+		hookScriptPath, _ = ensureHookScript(mcpDir)
+	}
 
 	switch providerID {
 	case "openai":
@@ -397,62 +400,29 @@ func prepareProviderMCPWithComputer(dataDir, providerID, bridgeURL, projectID, r
 			return nil, func() {}, err
 		}
 
-		extraArgs := []string{"--mcp-config", cfgPath}
-		settingsPath := ""
-		if hookScriptPath != "" {
-			settingsPath = filepath.Join(mcpDir, fmt.Sprintf("claude-settings-%s.json", runID))
-			settingsPayload := map[string]any{
-				"hooks": map[string]any{
-					"PreToolUse": []map[string]any{
-						{
-							"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
-							"hooks": []map[string]any{
-								{
-									"type":    "command",
-									"command": hookCommand(hookScriptPath, "pre", "claude"),
-									"timeout": 70,
-								},
-							},
-						},
-					},
-					"PostToolUse": []map[string]any{
-						{
-							"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
-							"hooks": []map[string]any{
-								{
-									"type":    "command",
-									"command": hookCommand(hookScriptPath, "post", "claude"),
-									"timeout": 15,
-								},
-							},
-						},
-					},
-					"PostToolUseFailure": []map[string]any{
-						{
-							"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
-							"hooks": []map[string]any{
-								{
-									"type":    "command",
-									"command": hookCommand(hookScriptPath, "post-failure", "claude"),
-									"timeout": 15,
-								},
-							},
-						},
-					},
-				},
+		settingsPath := filepath.Join(mcpDir, fmt.Sprintf("claude-settings-%s.json", runID))
+		hooks := map[string]any{}
+		for _, event := range []string{"PreToolUse", "PostToolUse", "PostToolUseFailure"} {
+			hook := map[string]any{
+				"type": "http", "url": strings.TrimRight(bridgeURL, "/") + "/hook/claude",
+				"headers": headers, "timeout": 15,
 			}
-			if err := writeJSONFileAtomic(settingsPath, settingsPayload); err == nil {
-				extraArgs = append(extraArgs, "--settings", settingsPath)
-			} else {
-				settingsPath = ""
+			if event == "PreToolUse" {
+				hook["timeout"] = 70
+				hook["onFailure"] = "block"
 			}
+			hooks[event] = []map[string]any{{
+				"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell",
+				"hooks":   []map[string]any{hook},
+			}}
 		}
-
-		return extraArgs, func() {
+		if err := writeJSONFileAtomic(settingsPath, map[string]any{"hooks": hooks}); err != nil {
 			_ = os.Remove(cfgPath)
-			if settingsPath != "" {
-				_ = os.Remove(settingsPath)
-			}
+			return nil, func() {}, err
+		}
+		return []string{"--mcp-config", cfgPath, "--settings", settingsPath}, func() {
+			_ = os.Remove(cfgPath)
+			_ = os.Remove(settingsPath)
 		}, nil
 
 	case "cursor":

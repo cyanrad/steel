@@ -39,6 +39,25 @@ const run = (events: AgentStreamEvent[]): ChatMessagePart[] =>
   eq(parts[4].text, 'All done.', 'final text block');
 }
 
+// Claude thinking summaries arrive in chunks before the checklist and tools.
+{
+  const parts = run([
+    { runId: 'c', kind: 'thinking', partId: 'p1', delta: 'Checking ' },
+    { runId: 'c', kind: 'thinking', partId: 'p1', delta: 'boundaries.' },
+    { runId: 'c', kind: 'checklist', checklist: { items: [{ id: '1', text: 'Test', status: 'in_progress' }] } },
+    { runId: 'c', kind: 'tool_start', stepIndex: 1, toolName: 'Bash', toolSummary: 'python -m pytest' },
+    { runId: 'c', kind: 'tool_done', stepIndex: 1, toolOutput: '5 passed' },
+    { runId: 'c', kind: 'checklist', checklist: { items: [{ id: '1', text: 'Test', status: 'completed' }] } },
+    { runId: 'c', kind: 'text', partId: 'p2', delta: 'Fixed.' },
+    { runId: 'c', kind: 'done', delta: 'Fixed.' },
+  ]);
+  eq(parts.map((p) => p.kind), ['thinking', 'checklist', 'tool', 'text'], 'Claude summary order');
+  eq(parts[0].text, 'Checking boundaries.', 'summary chunks');
+  eq(parts[1].checklist?.items[0].status, 'completed', 'checklist after tools');
+  eq(parts[2].tool?.status, 'done', 'completed tool');
+  eq(parts[3].text, 'Fixed.', 'single reply');
+}
+
 // Fallback final text when nothing was streamed as text
 {
   const parts = run([

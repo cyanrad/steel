@@ -24,6 +24,7 @@ func (r *Runner) startTicketBridge() (string, error) {
 	mux.HandleFunc("/mcp/computer", r.handleMCP)
 	mux.HandleFunc("/hook/pre-tool", r.handleHookPreTool)
 	mux.HandleFunc("/hook/post-tool", r.handleHookPostTool)
+	mux.HandleFunc("/hook/claude", r.handleClaudeHook)
 	mux.HandleFunc("/tickets", r.handleTicketsRoot)
 	mux.HandleFunc("/tickets/", r.handleTicketByID)
 

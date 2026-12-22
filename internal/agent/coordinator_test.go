@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +16,54 @@ import (
 
 	"steel/internal/store"
 )
+
+func TestClaudeHTTPHookCoordination(t *testing.T) {
+	r := NewRunner(nil)
+	folder := t.TempDir()
+	r.coordinator.fileWaitTimeout = 20 * time.Millisecond
+	for _, id := range []string{"A", "B"} {
+		r.coordinator.RegisterRun(id, "chat"+id, "Thread "+id, "proj", folder, "claude", "Sonnet", nil)
+	}
+	server := httptest.NewServer(http.HandlerFunc(r.handleClaudeHook))
+	defer server.Close()
+	send := func(run, event, name, id string, input map[string]string) map[string]string {
+		t.Helper()
+		_, body := postMCP(t, server.URL, buildMCPHeaders("proj", run, "chat"+run), map[string]any{
+			"hook_event_name": event, "tool_name": name, "tool_use_id": id, "tool_input": input,
+		})
+		var res struct {
+			Output map[string]string `json:"hookSpecificOutput"`
+		}
+		if err := json.Unmarshal(body, &res); err != nil {
+			t.Fatal(err)
+		}
+		return res.Output
+	}
+	file := map[string]string{"file_path": filepath.Join(folder, "file.py")}
+	if got := send("A", "PreToolUse", "Write", "w", file); got["permissionDecision"] != "allow" {
+		t.Fatalf("first write: %v", got)
+	}
+	send("A", "PostToolUse", "Write", "w", file)
+	if got := send("B", "PreToolUse", "Edit", "edit", file); got["permissionDecision"] != "deny" || !strings.Contains(got["permissionDecisionReason"], "Thread A") {
+		t.Fatalf("same-file denial: %v", got)
+	}
+	r.coordinator.UnregisterRun("A")
+	if got := send("B", "PreToolUse", "Edit", "edit", file); got["permissionDecision"] != "allow" || got["additionalContext"] == "" {
+		t.Fatalf("missing recent-edit notice: %v", got)
+	}
+	for _, tool := range []string{"Bash", "PowerShell"} {
+		input := map[string]string{"command": "go test ./..."}
+		send("B", "PreToolUse", tool, "test", input)
+		send("B", "PostToolUse", tool, "other", input)
+		if len(r.coordinator.shellBarriers) != 1 {
+			t.Fatalf("%s barrier missing or released for wrong ID", tool)
+		}
+		send("B", "PostToolUseFailure", tool, "test", input)
+		if len(r.coordinator.shellBarriers) != 0 {
+			t.Fatalf("failed %s command retained its barrier", tool)
+		}
+	}
+}
 
 func TestCoordinatorHardFileLockBlocksSiblingAndReleasesOnFinish(t *testing.T) {
 	dir := t.TempDir()
