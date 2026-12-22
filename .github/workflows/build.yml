@@ -84,7 +84,8 @@ jobs:
 
   build-macos:
     name: Build macOS (universal)
-    runs-on: macos-latest
+    # Intel pool: macos-latest (arm64) can queue until GitHub drops the job. The app is universal, so either host works.
+    runs-on: macos-26-intel
     defaults:
       run:
         shell: bash
