@@ -314,10 +314,7 @@ func writeHandoffOverflowFile(dataDir, chatID, full string) string {
 	return path
 }
 
-const (
-	maxGlobalAgentsChars   = 6000
-	maxProjectContextChars = 6000
-)
+const maxGlobalAgentsChars = 6000
 
 // buildGlobalAgentsPrefix loads ~/.steel/AGENTS.md (when present and non-default) so global
 // user rules apply across all providers and projects.
@@ -339,37 +336,6 @@ func buildGlobalAgentsPrefix(dataDir string) string {
 		"[Steel Global Instructions (%s)]\n%s\n[/Steel Global Instructions]\n\n",
 		path,
 		truncateMiddle(content, maxGlobalAgentsChars),
-	)
-}
-
-// buildProjectContextPrefix loads the project's main (first/index) knowledge base page and injects
-// it into every thread as CONTEXT.md so the model always starts with the project's core context.
-func buildProjectContextPrefix(st *store.Store, projectID string) string {
-	if st == nil || strings.TrimSpace(projectID) == "" {
-		return ""
-	}
-	page, err := st.EnsureProjectIndexPage(projectID)
-	if err != nil {
-		return ""
-	}
-	content := strings.TrimSpace(page.Content)
-	if content == "" {
-		return ""
-	}
-	title := strings.TrimSpace(page.Title)
-	if title == "" {
-		title = "Project"
-	}
-	note := ""
-	if len(content) > maxProjectContextChars {
-		content = truncateMiddle(content, maxProjectContextChars)
-		note = fmt.Sprintf("\n\n(Truncated for length — call get_project_page(%q) for the full page.)", title)
-	}
-	return fmt.Sprintf(
-		"[Project Context — %s (CONTEXT.md)]\n%s%s\n[/Project Context]\n\n",
-		title,
-		content,
-		note,
 	)
 }
 

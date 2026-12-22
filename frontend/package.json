@@ -8,15 +8,9 @@
     "build:dev": "vite build --minify false --mode development",
     "build": "vite build --mode production",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "node src/projectSearch.test.ts && node src/ticketMentions.test.ts && node src/toolMentions.test.ts && node src/promptSerialize.test.ts && node src/chatTimeline.test.ts && node src/chatActions.test.ts && node src/chatScroll.test.ts && node src/notifications.test.ts && node src/approvals.test.ts && node src/toolGroups.test.ts && node src/thinkingState.test.ts && node src/checklistState.test.ts && node src/markdown.test.ts && node src/modelConfig.test.ts && node src/modelViewer.test.ts && node src/messageQueue.test.ts && node src/chatSessions.test.ts && node src/taskTime.test.ts && node src/taskSort.test.ts && node src/taskFilter.test.ts && node src/usageMeta.test.ts && node src/wikiLinks.test.ts && node src/pageHistory.test.ts && node src/docDiff.test.ts && node src/diagramLayout.test.ts && node src/textSearch.test.ts && node src/markdownIndent.test.ts && node src/extensionsMeta.test.ts && node src/gitMeta.test.ts && node src/gitComments.test.ts && node src/codeHighlight.test.ts && node src/historyCollapse.test.ts && node src/tabular.test.ts && node src/threadOutline.test.ts"
+    "test": "node src/projectSearch.test.ts && node src/ticketMentions.test.ts && node src/toolMentions.test.ts && node src/promptSerialize.test.ts && node src/chatTimeline.test.ts && node src/chatActions.test.ts && node src/chatScroll.test.ts && node src/notifications.test.ts && node src/approvals.test.ts && node src/toolGroups.test.ts && node src/thinkingState.test.ts && node src/checklistState.test.ts && node src/markdown.test.ts && node src/modelConfig.test.ts && node src/modelViewer.test.ts && node src/messageQueue.test.ts && node src/chatSessions.test.ts && node src/taskTime.test.ts && node src/taskSort.test.ts && node src/usageMeta.test.ts && node src/textSearch.test.ts && node src/extensionsMeta.test.ts && node src/gitMeta.test.ts && node src/gitComments.test.ts && node src/codeHighlight.test.ts && node src/historyCollapse.test.ts && node src/tabular.test.ts && node src/threadOutline.test.ts && node src/threadSearch.test.ts"
   },
   "dependencies": {
-    "@codemirror/autocomplete": "^6.20.4",
-    "@codemirror/commands": "^6.11.2",
-    "@codemirror/lang-markdown": "^6.5.3",
-    "@codemirror/language": "^6.13.1",
-    "@codemirror/state": "^6.7.6",
-    "@codemirror/view": "^6.44.2",
     "@fontsource-variable/space-grotesk": "^5.3.1",
     "@wailsio/runtime": "3.1.0",
     "highlight.js": "^11.12.0",

@@ -375,6 +375,69 @@ func TestLegacyTicketsMigration(t *testing.T) {
 	}
 }
 
+func TestOpenDropsRemovedFeatureData(t *testing.T) {
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "steel.db")
+	dir := makeDir(t, "kb-proj")
+	assetDir := filepath.Join(dataDir, "knowledge", "p1", "assets")
+	if err := os.MkdirAll(assetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = raw.Exec(`
+		CREATE TABLE projects (
+			id TEXT PRIMARY KEY, name TEXT NOT NULL, folder TEXT NOT NULL UNIQUE COLLATE NOCASE,
+			status TEXT NOT NULL DEFAULT 'indefinite',
+			description TEXT NOT NULL DEFAULT '', documentation TEXT NOT NULL DEFAULT '', context TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+		);
+		CREATE TABLE project_pages (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, slug TEXT NOT NULL);
+		CREATE TABLE project_page_revisions (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE);
+		CREATE TABLE project_diagrams (project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, revision INTEGER NOT NULL, graph TEXT NOT NULL);
+		CREATE TABLE diagram_changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL REFERENCES project_diagrams(project_id) ON DELETE CASCADE);
+		INSERT INTO projects VALUES ('p1', 'Legacy', ?, 'done', 'desc', '', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+		INSERT INTO project_pages VALUES ('pg1', 'p1', 'legacy');
+		INSERT INTO project_page_revisions VALUES ('r1', 'p1');
+		INSERT INTO project_diagrams VALUES ('p1', 1, '{}');
+		INSERT INTO diagram_changes (project_id) VALUES ('p1');
+	`, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = raw.Close()
+
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open legacy DB: %v", err)
+	}
+	defer st.ServiceShutdown()
+
+	for _, table := range []string{"project_pages", "project_page_revisions", "project_diagrams", "diagram_changes"} {
+		var n int
+		if err := st.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("expected table %s to be dropped, count=%d err=%v", table, n, err)
+		}
+	}
+	var statusCols int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name = 'status'`).Scan(&statusCols); err != nil || statusCols != 0 {
+		t.Fatalf("expected projects.status to be dropped, count=%d err=%v", statusCols, err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "knowledge")); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy knowledge dir to be removed, err=%v", err)
+	}
+	p, err := st.GetProject("p1")
+	if err != nil || p.Name != "Legacy" || p.Description != "desc" {
+		t.Fatalf("project should survive migration: %+v err=%v", p, err)
+	}
+	if _, err := st.RenameProject("p1", "Renamed"); err != nil {
+		t.Fatalf("RenameProject after migration: %v", err)
+	}
+}
+
 func TestTicketClosedAtLifecycleAndMigration(t *testing.T) {
 	st := openTestStore(t)
 	proj, err := st.CreateProject(CreateProjectInput{Name: "Sort", Folder: makeDir(t, "sort-proj")})

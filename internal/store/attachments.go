@@ -8,10 +8,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"steel/internal/tabular"
 )
+
+var safeAssetName = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
 
 // ChatAttachmentsDir returns the directory storing image attachments for a project's chats.
 func (s *Store) ChatAttachmentsDir(projectID string) string {

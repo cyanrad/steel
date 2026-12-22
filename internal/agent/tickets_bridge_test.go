@@ -83,7 +83,7 @@ func TestTicketBridgeNonBlockingPersistentApprovals(t *testing.T) {
 
 	r := NewRunner(st)
 	r.mu.Lock()
-	r.active["run-1"] = activeRun{cancel: func() {}, chatID: chat.ID}
+	r.active["run-1"] = activeRun{cancel: func() {}, chatID: chat.ID, tools: toolsForPrompt("codex", "Create a ticket", false, false)}
 	r.mu.Unlock()
 
 	events := make(chan StreamEvent, 16)
@@ -93,6 +93,16 @@ func TestTicketBridgeNonBlockingPersistentApprovals(t *testing.T) {
 	baseURL := r.ensureBridge()
 	if baseURL == "" {
 		t.Fatalf("expected non-empty bridge URL")
+	}
+
+	// A direct POST must not bypass the run's tool permissions.
+	denied, err := http.Post(baseURL+"/tickets?projectId="+proj.ID, "application/json", bytes.NewBufferString(`{"title":"Unrequested"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied.Body.Close()
+	if denied.StatusCode != http.StatusForbidden {
+		t.Fatalf("unexpected create status %d", denied.StatusCode)
 	}
 
 	// 1) Create ticket without approval.
@@ -178,38 +188,40 @@ func TestTicketBridgeNonBlockingPersistentApprovals(t *testing.T) {
 	}
 }
 
-func TestBuildTicketPromptPrefixIncludesInProgressRule(t *testing.T) {
-	prefix := buildTicketPromptPrefix(nil, "proj-1", nil, "http://127.0.0.1:9999", "run-1")
-	if !strings.Contains(prefix, "in_progress") {
-		t.Fatalf("expected harness prompt prefix to instruct moving tickets to in_progress, got:\n%s", prefix)
+func TestNoRoutineBookkeeping(t *testing.T) {
+	if prefix := buildTicketPromptPrefix(nil, "proj", nil, false); prefix != "" {
+		t.Fatalf("unexpected overhead %q", prefix)
 	}
-	if !strings.Contains(prefix, `update_ticket`) {
-		t.Fatalf("expected harness prompt prefix to instruct using MCP update_ticket tool, got:\n%s", prefix)
+	if modelPreviewPrefix("Fix the parser") != "" || modelPreviewPrefix("Build a 3D model") == "" {
+		t.Fatal("preview guidance should be specific to model requests")
 	}
-	if !strings.Contains(prefix, "list_projects") || !strings.Contains(prefix, "delete_ticket") {
-		t.Fatalf("expected harness prompt prefix to list Steel project and ticket MCP tools, got:\n%s", prefix)
-	}
-	if strings.Contains(prefix, "Invoke-RestMethod") || strings.Contains(prefix, "PATCH /tickets") {
-		t.Fatalf("expected harness prompt prefix to replace REST API instructions with MCP tools, got:\n%s", prefix)
-	}
-	for _, want := range []string{
-		"Working Checklist Rule:",
-		"WORKING ON",
-		"Skip the checklist for quick questions",
-		"update_checklist",
-		"update_steps",
-		"TodoWrite",
-		"updateTodos",
-	} {
-		if !strings.Contains(prefix, want) {
-			t.Fatalf("expected harness prompt prefix to contain %q, got:\n%s", want, prefix)
+	scope := toolsForPrompt("codex", "Fix the parser and run tests", false, false)
+	for _, tool := range steelMCPTools() {
+		if scope.advertises(tool.Name) != (tool.Name == "ask_user") {
+			t.Errorf("unexpected visibility for %s", tool.Name)
 		}
 	}
+	scope = toolsForPrompt("codex", "Show a checklist", true, true)
+	for _, name := range []string{"update_checklist", "get_file_context", "update_ticket"} {
+		if !scope.advertises(name) {
+			t.Errorf("missing %s", name)
+		}
+	}
+	if scope.advertises("create_ticket") {
+		t.Fatal("referencing a ticket must not authorize creation")
+	}
+}
 
-	// Even without bridgeURL, tickets, or siblings, the built-in checklist rule is always injected.
-	minimal := buildTicketPromptPrefix(nil, "", nil, "", "")
-	if !strings.Contains(minimal, "Working Checklist Rule:") {
-		t.Fatalf("expected minimal harness prefix to include working checklist guidance, got:\n%s", minimal)
+func TestExplicitTicketCreation(t *testing.T) {
+	for _, prompt := range []string{"Create a ticket for login", "Could you please file two Steel tickets?", "Add a subtask: tests", "Make a Steel task to fix it"} {
+		if !toolsForPrompt("codex", prompt, false, false).advertises("create_ticket") {
+			t.Errorf("missed direct request %q", prompt)
+		}
+	}
+	for _, prompt := range []string{"Never create tickets", "How do I create a ticket?", "Create a ticket button", "Fix this", "Update the ticket", `@"Create a ticket"`, "Explain create_ticket"} {
+		if toolsForPrompt("codex", prompt, true, true).advertises("create_ticket") {
+			t.Errorf("unexpected authorization %q", prompt)
+		}
 	}
 }
 

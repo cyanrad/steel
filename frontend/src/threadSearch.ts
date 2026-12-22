@@ -31,6 +31,16 @@ export const shouldOpenThreadSwitcherOnCtrlO = (ctx: HomeShortcutContext): boole
   !ctx.repeat &&
   ctx.key.toLowerCase() === 'o';
 
+/** Returns true when pressing Ctrl+Shift+T (or Cmd+Shift+T) on Home should open the create-ticket modal. */
+export const shouldCreateTicketOnCtrlShiftT = (ctx: HomeShortcutContext): boolean =>
+  ctx.active &&
+  !ctx.modalOpen &&
+  (ctx.ctrlKey || ctx.metaKey) &&
+  ctx.shiftKey &&
+  !ctx.altKey &&
+  !ctx.repeat &&
+  ctx.key.toLowerCase() === 't';
+
 const isSubsequence = (needle: string, haystack: string): boolean => {
   let ni = 0;
   for (let hi = 0; hi < haystack.length && ni < needle.length; hi++) {

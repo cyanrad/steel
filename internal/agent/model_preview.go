@@ -14,6 +14,15 @@ import (
 
 const modelPreviewInstructions = "[Steel 3D Preview]\nWhen creating a 3D model, include its workspace-relative path in backticks in your final reply for an interactive chat preview. Prefer a self-contained, uncompressed GLB with embedded textures. Embedded glTF, OBJ geometry and STL also work (20 MiB per file). For other deliverables, export a supported preview alongside the requested file when possible.\n[/Steel 3D Preview]\n\n"
 
+var modelRequest = regexp.MustCompile(`(?i)\b(?:3d|glb|gltf|stl|obj|blender|cad|mesh|sculpture)\b`)
+
+func modelPreviewPrefix(prompt string) string {
+	if modelRequest.MatchString(prompt) {
+		return modelPreviewInstructions
+	}
+	return ""
+}
+
 // Look only for files the agent identifies in its reply, never scan the workspace.
 var modelPathRE = regexp.MustCompile(`(?i)(?:\x60([^\x60\r\n]+\.(?:glb|gltf|obj|stl))\x60|\]\(<?([^<>\r\n)]+\.(?:glb|gltf|obj|stl))>?\))`)
 var objVertexRE = regexp.MustCompile(`(?m)^[ \t]*v[ \t]+[-+.0-9]`)

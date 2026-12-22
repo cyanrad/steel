@@ -61,7 +61,6 @@ CREATE TABLE IF NOT EXISTS projects (
 	id            TEXT PRIMARY KEY,
 	name          TEXT NOT NULL,
 	folder        TEXT NOT NULL UNIQUE COLLATE NOCASE,
-	status        TEXT NOT NULL DEFAULT 'indefinite',
 	description   TEXT NOT NULL DEFAULT '',
 	documentation TEXT NOT NULL DEFAULT '',
 	context       TEXT NOT NULL DEFAULT '',
@@ -167,54 +166,6 @@ CREATE TABLE IF NOT EXISTS chat_queued_messages (
 
 CREATE INDEX IF NOT EXISTS idx_chat_queued_messages_chat ON chat_queued_messages(chat_id, position ASC);
 
-CREATE TABLE IF NOT EXISTS project_pages (
-	id         TEXT PRIMARY KEY,
-	project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-	slug       TEXT NOT NULL,
-	title      TEXT NOT NULL,
-	content    TEXT NOT NULL DEFAULT '',
-	is_index   INTEGER NOT NULL DEFAULT 0,
-	created_at TEXT NOT NULL,
-	updated_at TEXT NOT NULL,
-	UNIQUE(project_id, slug)
-);
-
-CREATE INDEX IF NOT EXISTS idx_project_pages_project ON project_pages(project_id, is_index DESC, title COLLATE NOCASE ASC);
-
-CREATE TABLE IF NOT EXISTS project_diagrams (
-	project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
-	revision   INTEGER NOT NULL,
-	graph      TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS diagram_changes (
-	seq        INTEGER PRIMARY KEY AUTOINCREMENT,
-	project_id TEXT NOT NULL REFERENCES project_diagrams(project_id) ON DELETE CASCADE,
-	run_id     TEXT NOT NULL,
-	work_dir   TEXT NOT NULL,
-	path       TEXT NOT NULL COLLATE NOCASE,
-	UNIQUE(project_id, run_id, path)
-);
-
-CREATE TABLE IF NOT EXISTS project_page_revisions (
-	id             TEXT PRIMARY KEY,
-	project_id     TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-	page_id        TEXT NOT NULL,
-	page_title     TEXT NOT NULL,
-	action         TEXT NOT NULL CHECK (action IN ('created', 'updated', 'deleted', 'restored')),
-	author         TEXT NOT NULL DEFAULT 'user',
-	before_title   TEXT NOT NULL DEFAULT '',
-	after_title    TEXT NOT NULL DEFAULT '',
-	before_content TEXT NOT NULL DEFAULT '',
-	after_content  TEXT NOT NULL DEFAULT '',
-	lines_added    INTEGER NOT NULL DEFAULT 0,
-	lines_removed  INTEGER NOT NULL DEFAULT 0,
-	created_at     TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_page_revisions_project ON project_page_revisions(project_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_page_revisions_page    ON project_page_revisions(page_id, created_at DESC);
-
 CREATE TABLE IF NOT EXISTS file_contexts (
 	id         TEXT PRIMARY KEY,
 	project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -289,9 +240,9 @@ func Open(dbPath string) (*Store, error) {
 		return nil, fmt.Errorf("initialize schema: %w", err)
 	}
 
-	if err := migrateProjectsIfNeeded(db); err != nil {
+	if err := dropRemovedFeatures(db, filepath.Dir(dbPath)); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("migrate projects: %w", err)
+		return nil, fmt.Errorf("drop removed features: %w", err)
 	}
 
 	if err := migrateTicketsIfNeeded(db); err != nil {
@@ -324,35 +275,32 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-// migrateProjectsIfNeeded adds the Kanban status column to pre-existing projects tables.
-func migrateProjectsIfNeeded(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(projects)`)
-	if err != nil {
-		return err
+// dropRemovedFeatures deletes data left behind by the removed knowledge base, architecture diagram,
+// and project Kanban features: their tables, the projects.status column, and ~/.steel/knowledge.
+func dropRemovedFeatures(db *sql.DB, dataDir string) error {
+	for _, stmt := range []string{
+		`DROP TABLE IF EXISTS diagram_changes`,
+		`DROP TABLE IF EXISTS project_diagrams`,
+		`DROP TABLE IF EXISTS project_page_revisions`,
+		`DROP TABLE IF EXISTS project_pages`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return err
+		}
 	}
-	defer rows.Close()
 
-	hasStatus := false
-	for rows.Next() {
-		var cid int
-		var name, typ string
-		var notNull int
-		var dflt sql.NullString
-		var pk int
-		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
-			return err
-		}
-		if name == "status" {
-			hasStatus = true
-		}
-	}
-	if err := rows.Err(); err != nil {
+	var hasStatus int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name = 'status'`).Scan(&hasStatus); err != nil {
 		return err
 	}
-	if !hasStatus {
-		if _, err := db.Exec(`ALTER TABLE projects ADD COLUMN status TEXT NOT NULL DEFAULT 'indefinite'`); err != nil {
+	if hasStatus > 0 {
+		if _, err := db.Exec(`ALTER TABLE projects DROP COLUMN status`); err != nil {
 			return err
 		}
+	}
+
+	if err := os.RemoveAll(filepath.Join(dataDir, "knowledge")); err != nil {
+		return fmt.Errorf("remove knowledge assets: %w", err)
 	}
 	return nil
 }
@@ -487,20 +435,12 @@ func (s *Store) CreateProject(in CreateProjectInput) (Project, error) {
 	if err != nil {
 		return Project{}, err
 	}
-	status := in.Status
-	if status == "" {
-		status = ProjectStatusIndefinite
-	}
-	if !status.Valid() {
-		return Project{}, fmt.Errorf("%w: invalid project status %q", ErrInvalidInput, status)
-	}
 
 	now := nowUTC()
 	p := Project{
 		ID:            newID(),
 		Name:          name,
 		Folder:        folder,
-		Status:        status,
 		Description:   in.Description,
 		Documentation: in.Documentation,
 		Context:       in.Context,
@@ -509,9 +449,9 @@ func (s *Store) CreateProject(in CreateProjectInput) (Project, error) {
 	}
 
 	_, err = s.db.Exec(
-		`INSERT INTO projects (id, name, folder, status, description, documentation, context, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.Name, p.Folder, p.Status, p.Description, p.Documentation, p.Context, p.CreatedAt, p.UpdatedAt,
+		`INSERT INTO projects (id, name, folder, description, documentation, context, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.Name, p.Folder, p.Description, p.Documentation, p.Context, p.CreatedAt, p.UpdatedAt,
 	)
 	if err != nil {
 		return Project{}, mapConstraintError(err)
@@ -521,7 +461,7 @@ func (s *Store) CreateProject(in CreateProjectInput) (Project, error) {
 
 func (s *Store) GetProject(id string) (Project, error) {
 	row := s.db.QueryRow(
-		`SELECT id, name, folder, status, description, documentation, context, created_at, updated_at
+		`SELECT id, name, folder, description, documentation, context, created_at, updated_at
 		 FROM projects WHERE id = ?`,
 		id,
 	)
@@ -534,7 +474,7 @@ func (s *Store) GetProject(id string) (Project, error) {
 
 func (s *Store) ListProjects() ([]Project, error) {
 	rows, err := s.db.Query(
-		`SELECT id, name, folder, status, description, documentation, context, created_at, updated_at
+		`SELECT id, name, folder, description, documentation, context, created_at, updated_at
 		 FROM projects ORDER BY updated_at DESC, id ASC`,
 	)
 	if err != nil {
@@ -562,22 +502,8 @@ func (s *Store) UpdateProject(id string, in UpdateProjectInput) (Project, error)
 	if err != nil {
 		return Project{}, err
 	}
-	status := in.Status
-	if status == "" {
-		existing, err := s.GetProject(id)
-		if err != nil {
-			return Project{}, err
-		}
-		status = existing.Status
-		if status == "" {
-			status = ProjectStatusIndefinite
-		}
-	}
-	if !status.Valid() {
-		return Project{}, fmt.Errorf("%w: invalid project status %q", ErrInvalidInput, status)
-	}
 
-	in.Folder, in.Status = folder, status
+	in.Folder = folder
 	return s.writeProjectUpdate(id, name, &in)
 }
 
@@ -592,47 +518,23 @@ func (s *Store) RenameProject(id, name string) (Project, error) {
 
 // A nil details argument leaves other fields untouched, including concurrent edits.
 func (s *Store) writeProjectUpdate(id, name string, details *UpdateProjectInput) (Project, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return Project{}, err
-	}
-	defer tx.Rollback()
-
 	now := nowUTC()
 	var res sql.Result
+	var err error
 	if details == nil {
-		res, err = tx.Exec(`UPDATE projects SET name = ?, updated_at = ? WHERE id = ?`, name, now, id)
+		res, err = s.db.Exec(`UPDATE projects SET name = ?, updated_at = ? WHERE id = ?`, name, now, id)
 	} else {
-		res, err = tx.Exec(
+		res, err = s.db.Exec(
 			`UPDATE projects
-			 SET name = ?, folder = ?, status = ?, description = ?, documentation = ?, context = ?, updated_at = ?
+			 SET name = ?, folder = ?, description = ?, documentation = ?, context = ?, updated_at = ?
 			 WHERE id = ?`,
-			name, details.Folder, details.Status, details.Description, details.Documentation, details.Context, now, id,
+			name, details.Folder, details.Description, details.Documentation, details.Context, now, id,
 		)
 	}
 	if err != nil {
 		return Project{}, mapConstraintError(err)
 	}
 	if err := requireAffected(res, "project", id); err != nil {
-		return Project{}, err
-	}
-	// Keep the project's default index page title/slug aligned if the project was renamed.
-	if targetSlug := SlugifyPageTitle(name); targetSlug != "" {
-		_, err = tx.Exec(
-			`UPDATE project_pages
-			 SET title = ?, slug = ?, updated_at = ?
-			 WHERE project_id = ? AND is_index = 1
-			   AND NOT EXISTS (
-			     SELECT 1 FROM project_pages p2
-			     WHERE p2.project_id = project_pages.project_id AND p2.slug = ? AND p2.id != project_pages.id
-			   )`,
-			name, targetSlug, now, id, targetSlug,
-		)
-		if err != nil {
-			return Project{}, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
 		return Project{}, err
 	}
 	return s.GetProject(id)
@@ -648,7 +550,6 @@ func (s *Store) DeleteProject(id string) error {
 	}
 	// Clean up Steel-owned asset folders for this project (never touches the user's project directory).
 	if s.dataDir != "" && id != "" && filepath.Base(id) == id && id != "." && id != ".." {
-		_ = os.RemoveAll(filepath.Join(s.dataDir, "knowledge", id))
 		_ = os.RemoveAll(filepath.Join(s.dataDir, "chat-attachments", id))
 	}
 	return nil
@@ -1050,10 +951,7 @@ type scanner interface {
 
 func scanProject(sc scanner) (Project, error) {
 	var p Project
-	err := sc.Scan(&p.ID, &p.Name, &p.Folder, &p.Status, &p.Description, &p.Documentation, &p.Context, &p.CreatedAt, &p.UpdatedAt)
-	if p.Status == "" {
-		p.Status = ProjectStatusIndefinite
-	}
+	err := sc.Scan(&p.ID, &p.Name, &p.Folder, &p.Description, &p.Documentation, &p.Context, &p.CreatedAt, &p.UpdatedAt)
 	return p, err
 }
 

@@ -72,7 +72,7 @@ type StreamEvent struct {
 	RunID           string          `json:"runId"`
 	ProjectID       string          `json:"projectId,omitempty"`
 	ChatID          string          `json:"chatId,omitempty"`
-	Kind            string          `json:"kind"` // init | thinking | text | tool_start | tool_done | checklist | question_request | question_resolved | approval_request | approval_resolved | tickets_changed | projects_changed | pages_changed | git_comments_changed | chat_renamed | done | error
+	Kind            string          `json:"kind"` // init | thinking | text | tool_start | tool_done | checklist | question_request | question_resolved | approval_request | approval_resolved | tickets_changed | projects_changed | git_comments_changed | chat_renamed | done | error
 	StepIndex       int             `json:"stepIndex,omitempty"`
 	PartID          string          `json:"partId,omitempty"` // message part a thinking/text/tool/checklist/question event belongs to
 	ConversationID  string          `json:"conversationId,omitempty"`
@@ -104,7 +104,6 @@ type activeRun struct {
 	tools      runTools
 	tl         *timeline
 	checkpoint func(force bool)
-	diagram    *diagramWatch
 }
 
 // Runner executes agent CLI commands inside project folders and streams events to the UI.
@@ -360,6 +359,7 @@ var cursorModelPrefixes = map[string]string{
 // claudeModelIDs pins Claude models to explicit IDs so runs use the newest release even when the
 // installed Claude Code's "opus"/"sonnet" aliases still point at an older one. Unlisted models use the alias.
 var claudeModelIDs = map[string]string{
+	"opus":   "claude-opus-5-6",
 	"sonnet": "claude-sonnet-5-6",
 }
 
@@ -623,28 +623,20 @@ func (r *Runner) StartProjectPrompt(
 		computerPrefix = buildComputerUsePromptPrefix(providerID)
 	}
 	siblings := r.coordinator.ListActiveThreads(project.ID, runID)
-	watch, err := r.watchDiagram(project.ID, runID, effectiveWorkDir)
-	if err != nil {
-		cleanupComputer()
-		cleanupMCP()
-		cancel()
-		return StartedRun{}, err
-	}
 	imagePrefix := buildImageGenerationPromptPrefix(providerID, trimmed)
 	generationStarted := time.Now()
-	tools := runTools{providerID: providerID, computer: useComputer, image: imagePrefix != ""}
+	tools := toolsForPrompt(providerID, trimmed, len(tickets) > 0, len(siblings) > 0)
+	tools.computer, tools.image = useComputer, imagePrefix != ""
 	toolAccessPrefix := ""
 	if bridgeURL != "" {
 		toolAccessPrefix = buildToolAccessPromptPrefix(tools)
 	}
-	effectivePrompt := buildTicketPromptPrefix(r.store, project.ID, tickets, bridgeURL, runID, siblings...) +
+	effectivePrompt := buildTicketPromptPrefix(r.store, project.ID, tickets, bridgeURL != "" && tools.gitComments, siblings...) +
 		computerPrefix +
 		imagePrefix +
-		modelPreviewInstructions +
+		modelPreviewPrefix(trimmed) +
 		toolAccessPrefix +
-		watch.instructions() +
 		buildGlobalAgentsPrefix(r.store.DataDir()) +
-		buildProjectContextPrefix(r.store, project.ID) +
 		worktreePrefix +
 		handoffPrefix +
 		attachmentsPrefix +
@@ -751,7 +743,7 @@ func (r *Runner) StartProjectPrompt(
 	}
 
 	r.mu.Lock()
-	r.active[runID] = activeRun{cancel: cancel, pid: pid, chatID: activeChatID, tools: tools, tl: parts, diagram: watch}
+	r.active[runID] = activeRun{cancel: cancel, pid: pid, chatID: activeChatID, tools: tools, tl: parts}
 	r.mu.Unlock()
 	r.coordinator.RegisterRun(runID, activeChatID, activeChatTitle, project.ID, effectiveWorkDir, providerID, modelDisplayName, ticketIDs)
 
@@ -1026,7 +1018,7 @@ func (r *Runner) StartProjectPrompt(
 
 		scanErr := scanner.Err()
 		waitErr := cmd.Wait()
-		// A fallback review can outlive the worker. Never cancel a recycled PID.
+		// The worker has exited; never cancel a recycled PID during post-run publishing.
 		r.mu.Lock()
 		ar := r.active[runID]
 		ar.pid = 0
@@ -1038,7 +1030,6 @@ func (r *Runner) StartProjectPrompt(
 		}
 		publishImages(previewText)
 		publishPreviews(collectModelPreviews(r.store, project.ID, effectiveWorkDir, generationStarted, previewText))
-		reviewErr := r.finishDiagramReview(runCtx, watch, titleModel{providerID, cliModel, effort})
 		if runCtx.Err() != nil {
 			saveAssistant(strings.TrimSpace(streamedText.String()), "Stopped")
 			r.send(StreamEvent{RunID: runID, ChatID: activeChatID, ConversationID: finalConvID, Kind: "error", Error: "Stopped"})
@@ -1059,12 +1050,6 @@ func (r *Runner) StartProjectPrompt(
 		}
 		finalResponse = strings.TrimSpace(finalResponse)
 
-		if reviewErr != nil {
-			msg := "Architecture review pending — retry in project documentation: " + reviewErr.Error()
-			saveAssistant(finalResponse, msg)
-			r.send(StreamEvent{RunID: runID, ChatID: activeChatID, ConversationID: finalConvID, Kind: "error", Error: msg})
-			return
-		}
 		saveAssistant(finalResponse, "")
 		if r.store != nil {
 			if claudeMessageUUID != "" && finalConvID != "" && assistantMsgID != "" {

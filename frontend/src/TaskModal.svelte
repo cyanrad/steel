@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import {
     CreateTicket,
+    MoveTicket,
     UpdateTicket,
   } from '../bindings/steel/internal/store/store.js';
   import {
@@ -20,6 +21,7 @@
   import { isImageFile, saveAttachmentFile } from './attachmentFiles.js';
   import IconButton from './IconButton.svelte';
   import ImageLightbox from './ImageLightbox.svelte';
+  import ProjectSelector from './ProjectSelector.svelte';
 
   let {
     projectId,
@@ -38,7 +40,10 @@
   } = $props();
 
   let title = $state('');
+  // Existing top-level tasks can move to another project; the move is applied on save.
   let targetProjectId = $state('');
+  const canMove = $derived(!!ticket && !ticket.parentId && projects.length > 1);
+  const moving = $derived(!!ticket && targetProjectId !== ticket.projectId);
   let status = $state<TicketStatus>(TicketStatus.StatusTodo);
   let importance = $state<TicketImportance>(TicketImportance.ImportanceValuable);
   let urgency = $state<TicketUrgency>(TicketUrgency.UrgencyLater);
@@ -58,12 +63,6 @@
   // Gray options brighten to crisp white-grey when selected so they stand out cleanly from etched idle text.
   const activeTextColor = (color: string): string =>
     color === '#71717a' || color === '#52525b' || color === '#a1a1aa' ? '#e4e4e7' : color;
-
-  const ticketProjectName = $derived(
-    ticket && projects.length > 1
-      ? (projects.find((p) => p.id === ticket.projectId)?.name ?? '')
-      : '',
-  );
 
   $effect(() => {
     title = ticket?.title ?? '';
@@ -134,9 +133,9 @@
     saving = true;
     error = '';
     try {
-      const destination = targetProjectId || projectId;
+      const destination = ticket?.projectId ?? projectId;
       const fields = { title: trimmed, status, importance, urgency, description, images: await saveImages(destination) };
-      const saved = ticket
+      let saved = ticket
         ? await UpdateTicket(ticket.id, {
             ...fields,
             parentId: ticket.parentId,
@@ -150,6 +149,8 @@
             documentation: '',
             context: '',
           });
+      // Move after editing so new images are saved in the current project and then copied along.
+      if (ticket && moving) saved = await MoveTicket(ticket.id, targetProjectId);
       onSaved(saved);
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -163,6 +164,8 @@
   };
 
   const handleKeydown = (e: KeyboardEvent): void => {
+    // The project picker consumes its own Escape/Enter to close its search.
+    if (e.defaultPrevented) return;
     if (e.key === 'Escape' && !saving) {
       onCancel();
       return;
@@ -195,9 +198,6 @@
           {ticket ? `CV-${ticket.id.slice(0, 4).toUpperCase()} //` : 'TASK //'}
         </span>
         <p id="task-modal-title" class="modal-title">{ticket ? 'EDIT TASK' : 'NEW TASK'}</p>
-        {#if ticketProjectName}
-          <span class="header-project" title={ticketProjectName}>{ticketProjectName}</span>
-        {/if}
       </div>
 
       <button
@@ -222,19 +222,20 @@
         disabled={saving}
       />
 
-      {#if !ticket && projects.length > 1}
-        <div class="project-field">
-          <label class="col-label" for="task-modal-project">PROJECT</label>
-          <select
-            id="task-modal-project"
-            class="etched project-select"
-            bind:value={targetProjectId}
-            disabled={saving}
-          >
-            {#each projects as proj (proj.id)}
-              <option value={proj.id}>{proj.name}</option>
-            {/each}
-          </select>
+      {#if canMove}
+        <div class="project-row" class:disabled={saving}>
+          <span class="col-label">PROJECT</span>
+          <ProjectSelector
+            {projects}
+            selectedProjectId={targetProjectId}
+            open
+            inline
+            horizontal
+            onSelect={(project) => (targetProjectId = project.id)}
+          />
+          {#if moving}
+            <span class="move-hint">MOVES ON SAVE</span>
+          {/if}
         </div>
       {/if}
 
@@ -464,39 +465,6 @@
     color: #e4e4e7;
   }
 
-  .header-project {
-    max-width: 170px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    padding: 2px 7px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.04);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    color: #a1a1aa;
-    font-size: 10px;
-    font-weight: 500;
-    letter-spacing: 0.04em;
-  }
-
-  .project-field {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .project-select {
-    cursor: pointer;
-    color-scheme: dark;
-    font-size: 13px;
-    padding: 9px 12px;
-  }
-
-  .project-select option {
-    background: #18181b;
-    color: #e4e4e7;
-  }
-
   .form {
     padding: 18px 20px 20px;
     display: flex;
@@ -597,6 +565,37 @@
   .remove:is(:hover, :focus-visible) {
     color: #f87171;
     text-shadow: 0 0 6px currentColor;
+  }
+
+  /* Label stays on the first line while the picker's search suggestions wrap beside it. */
+  .project-row {
+    display: flex;
+    align-items: baseline;
+    gap: 14px;
+    padding: 0 2px;
+    min-height: 22px;
+  }
+
+  .project-row > :global(.selector-shell) {
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .project-row.disabled {
+    opacity: 0.45;
+    pointer-events: none;
+  }
+
+  .move-hint {
+    flex: none;
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: 0.14em;
+    color: #fbbf24;
+    text-shadow: 0 0 8px rgba(251, 191, 36, 0.35);
+    user-select: none;
   }
 
   /* Three vertical columns for Status, Importance, and Urgency. */

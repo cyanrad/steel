@@ -6,49 +6,26 @@
     ListProjectTickets,
     UpdateTicket,
   } from '../bindings/steel/internal/store/store.js';
-  import {
-    TicketStatus,
-    type Project,
-    type Ticket,
-    type TicketImportance,
-    type TicketUrgency,
-  } from '../bindings/steel/internal/store/models.js';
-  import {
-    IMPORTANCE_OPTIONS,
-    STATUS_COLUMNS,
-    URGENCY_OPTIONS,
-    importanceMeta,
-    urgencyMeta,
-  } from './taskMeta.js';
+  import { TicketStatus, type Project, type Ticket } from '../bindings/steel/internal/store/models.js';
+  import { STATUS_COLUMNS, importanceMeta, urgencyMeta } from './taskMeta.js';
   import { formatTimeSince } from './taskTime.js';
   import { sortColumnTickets } from './taskSort.js';
-  import {
-    DATE_FILTER_OPTIONS,
-    createEmptyTaskFilter,
-    filterTickets,
-    hasActiveTaskFilter,
-    loadTaskFilter,
-    pruneProjectFilter,
-    saveTaskFilter,
-    type DateFilterPreset,
-    type TaskFilterState,
-  } from './taskFilter.js';
-  import { projectStatusMeta } from './projectMeta.js';
+  import ProjectSelector from './ProjectSelector.svelte';
   import TaskModal from './TaskModal.svelte';
   import { clearOnEscape } from './searchInput.js';
 
   let {
     projects,
     selectedProjectId,
-    initialProjectId,
     ticketsRevision = 0,
+    onSelectProject,
     onAddProject,
     onOpenTicketChat,
   }: {
     projects: Project[];
     selectedProjectId: string | null;
-    initialProjectId?: string | null;
     ticketsRevision?: number;
+    onSelectProject: (project: Project) => void;
     onAddProject: () => void;
     onOpenTicketChat?: (ticket: Ticket) => void;
   } = $props();
@@ -73,115 +50,23 @@
   let titleSearchInputEl: HTMLInputElement | undefined = $state();
   let editingTicket = $state<Ticket | null>(null);
   let modalStatus = $state<TicketStatus>(TicketStatus.StatusTodo);
-  // Apply the shortcut once so the project chips remain editable.
-  const initialFilter = loadTaskFilter(typeof localStorage !== 'undefined' ? localStorage : null);
-  const shortcutProject = untrack(() => initialProjectId);
-  if (shortcutProject) initialFilter.projectIds = [shortcutProject];
-  let filter = $state<TaskFilterState>(initialFilter);
+  let titleQuery = $state('');
 
-  const projectById = $derived(new Map(projects.map((p) => [p.id, p])));
-  const filteredTickets = $derived(filterTickets(tickets, filter, nowMs));
-  const filterActive = $derived(hasActiveTaskFilter(filter));
-  const showProjectBadge = $derived(projects.length > 1 && filter.projectIds.length !== 1);
-
-  const defaultCreateProjectId = $derived.by(() => {
-    if (filter.projectIds.length === 1) return filter.projectIds[0];
-    if (
-      selectedProjectId &&
-      projects.some((p) => p.id === selectedProjectId) &&
-      (filter.projectIds.length === 0 || filter.projectIds.includes(selectedProjectId))
-    ) {
-      return selectedProjectId;
-    }
-    return filter.projectIds[0] ?? projects[0]?.id ?? null;
+  // The board shows exactly one project at a time: the app-wide active project.
+  const activeProject = $derived(
+    projects.find((p) => p.id === selectedProjectId) ?? projects[0] ?? null,
+  );
+  const activeProjectId = $derived(activeProject?.id ?? null);
+  const filteredTickets = $derived.by(() => {
+    const q = titleQuery.trim().toLowerCase();
+    return q ? tickets.filter((t) => t.title.toLowerCase().includes(q)) : tickets;
   });
 
-  const modalProjectId = $derived(editingTicket?.projectId ?? defaultCreateProjectId);
+  const modalProjectId = $derived(editingTicket?.projectId ?? activeProjectId);
 
-  const toggleProject = (projectId: string): void => {
-    const exists = filter.projectIds.includes(projectId);
-    filter = {
-      ...filter,
-      projectIds: exists
-        ? filter.projectIds.filter((id) => id !== projectId)
-        : [...filter.projectIds, projectId],
-    };
-  };
-
-  const clearProjectFilter = (): void => {
-    if (filter.projectIds.length === 0) return;
-    filter = { ...filter, projectIds: [] };
-  };
-
-  const toggleImportance = (value: TicketImportance): void => {
-    const exists = filter.importances.includes(value);
-    filter = {
-      ...filter,
-      importances: exists
-        ? filter.importances.filter((v) => v !== value)
-        : [...filter.importances, value],
-    };
-  };
-
-  const toggleUrgency = (value: TicketUrgency): void => {
-    const exists = filter.urgencies.includes(value);
-    filter = {
-      ...filter,
-      urgencies: exists
-        ? filter.urgencies.filter((v) => v !== value)
-        : [...filter.urgencies, value],
-    };
-  };
-
-  const setDatePreset = (field: 'created' | 'updated', preset: DateFilterPreset): void => {
-    const current = filter[field];
-    filter = {
-      ...filter,
-      [field]:
-        preset === 'custom'
-          ? { preset, from: current.from, to: current.to }
-          : { preset, from: '', to: '' },
-    };
-  };
-
-  const setDateBound = (field: 'created' | 'updated', bound: 'from' | 'to', value: string): void => {
-    filter = {
-      ...filter,
-      [field]: { ...filter[field], preset: 'custom', [bound]: value },
-    };
-  };
-
-  const clearFilters = (): void => {
-    filter = createEmptyTaskFilter();
-  };
-
-  // Persist selected filters across tab switches, page reloads, and program restarts.
   $effect(() => {
-    saveTaskFilter(filter, typeof localStorage !== 'undefined' ? localStorage : null);
-  });
-
-  // Drop project IDs from saved filters if those projects were deleted.
-  $effect(() => {
-    if (projects.length === 0) return;
-    const pruned = pruneProjectFilter(
-      filter,
-      projects.map((p) => p.id),
-    );
-    if (pruned !== filter) {
-      filter = pruned;
-    }
-  });
-
-  const fetchAllTickets = async (list: Project[]): Promise<Ticket[]> => {
-    const batches = await Promise.all(list.map((p) => ListProjectTickets(p.id)));
-    return batches.flatMap((items) => items ?? []);
-  };
-
-  // Load tickets across all projects so projects act as a filter rather than an exclusive scope.
-  const projectIdsKey = $derived(projects.map((p) => p.id).join('|'));
-  $effect(() => {
-    void projectIdsKey;
-    if (projects.length === 0) {
+    const projectId = activeProjectId;
+    if (!projectId) {
       tickets = [];
       return;
     }
@@ -189,9 +74,9 @@
     let cancelled = false;
     loading = true;
     loadError = '';
-    fetchAllTickets(projects)
+    ListProjectTickets(projectId)
       .then((list) => {
-        if (!cancelled) tickets = list;
+        if (!cancelled) tickets = list ?? [];
       })
       .catch((err) => {
         if (!cancelled) loadError = err instanceof Error ? err.message : String(err);
@@ -211,11 +96,12 @@
     const rev = ticketsRevision;
     if (rev === seenTicketsRevision) return;
     seenTicketsRevision = rev;
-    if (projects.length === 0) return;
+    const projectId = untrack(() => activeProjectId);
+    if (!projectId) return;
     let cancelled = false;
-    fetchAllTickets(projects)
+    ListProjectTickets(projectId)
       .then((list) => {
-        if (!cancelled) tickets = list;
+        if (!cancelled) tickets = list ?? [];
       })
       .catch(console.error);
     return () => {
@@ -258,7 +144,9 @@
 
   const handleSaved = (saved: Ticket): void => {
     const exists = tickets.some((t) => t.id === saved.id);
-    tickets = exists
+    tickets = saved.projectId !== activeProjectId
+      ? tickets.filter((t) => t.id !== saved.id)
+      : exists
       ? tickets.map((t) => (t.id === saved.id ? saved : t))
       : [...tickets, saved];
     modalOpen = false;
@@ -343,181 +231,48 @@
       <IconButton icon="add" label="Add project" onclick={onAddProject} />
     </div>
   {:else}
-    <div class="filter-bar" role="region" aria-label="Filter tasks">
-      <div class="filter-row project-filter-row" role="group" aria-label="Filter by project">
-        <span class="filter-label">PROJECTS</span>
-        <button
-          type="button"
-          class="filter-chip"
-          class:active={filter.projectIds.length === 0}
-          aria-pressed={filter.projectIds.length === 0}
-          style="--dot-color: #e4e4e7; --dot-glow: rgba(228, 228, 231, 0.5)"
-          onclick={clearProjectFilter}
-        >
-          <span class="chip-dot" aria-hidden="true"></span>
-          All
-        </button>
-        {#each projects as proj (proj.id)}
-          {@const active = filter.projectIds.includes(proj.id)}
-          {@const statusMeta = projectStatusMeta(proj.status)}
-          <button
-            type="button"
-            class="filter-chip"
-            class:active
-            aria-pressed={active}
-            style="--dot-color: {statusMeta.color}; --dot-glow: {statusMeta.glow}"
-            onclick={() => toggleProject(proj.id)}
-          >
-            <span class="chip-dot" aria-hidden="true"></span>
-            {proj.name}
-          </button>
-        {/each}
+    <div class="tasks-header">
+      <ProjectSelector
+        {projects}
+        {selectedProjectId}
+        open={true}
+        inline
+        horizontal
+        onSelect={onSelectProject}
+      />
 
+      <div class="header-right">
         {#if loadError}
           <span class="error-inline" role="alert">{loadError}</span>
         {/if}
-      </div>
-
-      <div class="filter-row">
+        {#if titleQuery.trim()}
+          <span class="match-count">[ {filteredTickets.length} / {tickets.length} ]</span>
+        {/if}
         <div class="title-search">
-        <svg class="search-icon" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-          <circle cx="6.25" cy="6.25" r="4.25" stroke="currentColor" stroke-width="1.35" />
-          <line x1="9.4" y1="9.4" x2="12.5" y2="12.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
-        </svg>
-        <input
-          bind:this={titleSearchInputEl}
-          type="text"
-          class="title-input"
-          placeholder="Filter title..."
-          aria-label="Filter by title"
-          use:clearOnEscape
-          value={filter.title}
-          oninput={(e) => {
-            filter = { ...filter, title: (e.currentTarget as HTMLInputElement).value };
-          }}
-        />
-        {#if filter.title}
-          <button
-            type="button"
-            class="title-clear"
-            aria-label="Clear title filter"
-            onclick={() => {
-              filter = { ...filter, title: '' };
-            }}
-          >
-            ×
-          </button>
-        {/if}
-      </div>
-
-      <div class="filter-group" role="group" aria-label="Filter by importance">
-        <span class="filter-label">IMP</span>
-        {#each IMPORTANCE_OPTIONS as opt (opt.value)}
-          {@const active = filter.importances.includes(opt.value)}
-          <button
-            type="button"
-            class="filter-chip"
-            class:active
-            aria-pressed={active}
-            style="--dot-color: {opt.color}; --dot-glow: {opt.glow}"
-            onclick={() => toggleImportance(opt.value)}
-          >
-            <span class="chip-dot" aria-hidden="true"></span>
-            {opt.label}
-          </button>
-        {/each}
-      </div>
-
-      <div class="filter-group" role="group" aria-label="Filter by urgency">
-        <span class="filter-label">URG</span>
-        {#each URGENCY_OPTIONS as opt (opt.value)}
-          {@const active = filter.urgencies.includes(opt.value)}
-          <button
-            type="button"
-            class="filter-chip"
-            class:active
-            aria-pressed={active}
-            style="--dot-color: {opt.color}; --dot-glow: {opt.glow}"
-            onclick={() => toggleUrgency(opt.value)}
-          >
-            <span class="chip-dot" aria-hidden="true"></span>
-            {opt.label}
-          </button>
-        {/each}
-      </div>
-
-      <div class="filter-group">
-        <label class="filter-label" for="filter-created">CREATED</label>
-        <select
-          id="filter-created"
-          class="date-select"
-          class:active={filter.created.preset !== 'any'}
-          value={filter.created.preset}
-          onchange={(e) =>
-            setDatePreset('created', (e.currentTarget as HTMLSelectElement).value as DateFilterPreset)}
-        >
-          {#each DATE_FILTER_OPTIONS as opt (opt.value)}
-            <option value={opt.value}>{opt.label}</option>
-          {/each}
-        </select>
-        {#if filter.created.preset === 'custom'}
+          <svg class="search-icon" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+            <circle cx="6.25" cy="6.25" r="4.25" stroke="currentColor" stroke-width="1.35" />
+            <line x1="9.4" y1="9.4" x2="12.5" y2="12.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+          </svg>
           <input
-            type="date"
-            class="date-input"
-            aria-label="Created from date"
-            value={filter.created.from}
-            oninput={(e) => setDateBound('created', 'from', (e.currentTarget as HTMLInputElement).value)}
+            bind:this={titleSearchInputEl}
+            bind:value={titleQuery}
+            type="text"
+            class="title-input"
+            placeholder="Filter title..."
+            aria-label="Filter by title"
+            use:clearOnEscape
           />
-          <span class="date-sep" aria-hidden="true">–</span>
-          <input
-            type="date"
-            class="date-input"
-            aria-label="Created to date"
-            value={filter.created.to}
-            oninput={(e) => setDateBound('created', 'to', (e.currentTarget as HTMLInputElement).value)}
-          />
-        {/if}
-      </div>
-
-      <div class="filter-group">
-        <label class="filter-label" for="filter-updated">UPDATED</label>
-        <select
-          id="filter-updated"
-          class="date-select"
-          class:active={filter.updated.preset !== 'any'}
-          value={filter.updated.preset}
-          onchange={(e) =>
-            setDatePreset('updated', (e.currentTarget as HTMLSelectElement).value as DateFilterPreset)}
-        >
-          {#each DATE_FILTER_OPTIONS as opt (opt.value)}
-            <option value={opt.value}>{opt.label}</option>
-          {/each}
-        </select>
-        {#if filter.updated.preset === 'custom'}
-          <input
-            type="date"
-            class="date-input"
-            aria-label="Updated from date"
-            value={filter.updated.from}
-            oninput={(e) => setDateBound('updated', 'from', (e.currentTarget as HTMLInputElement).value)}
-          />
-          <span class="date-sep" aria-hidden="true">–</span>
-          <input
-            type="date"
-            class="date-input"
-            aria-label="Updated to date"
-            value={filter.updated.to}
-            oninput={(e) => setDateBound('updated', 'to', (e.currentTarget as HTMLInputElement).value)}
-          />
-        {/if}
-      </div>
-
-        {#if filterActive}
-          <div class="filter-summary">
-            <span class="match-count">[ {filteredTickets.length} / {tickets.length} ]</span>
-            <IconButton compact danger icon="clear" label="Clear all task filters" onclick={clearFilters} />
-          </div>
-        {/if}
+          {#if titleQuery}
+            <button
+              type="button"
+              class="title-clear"
+              aria-label="Clear title filter"
+              onclick={() => (titleQuery = '')}
+            >
+              ×
+            </button>
+          {/if}
+        </div>
       </div>
     </div>
 
@@ -562,7 +317,6 @@
               {@const imp = importanceMeta(ticket.importance)}
               {@const urg = urgencyMeta(ticket.urgency)}
               {@const age = formatTimeSince(ticket.createdAt, nowMs)}
-              {@const ticketProject = projectById.get(ticket.projectId)}
               <div
                 class="task-card"
                 class:dragging={draggedId === ticket.id}
@@ -600,24 +354,19 @@
                 </div>
 
                 <div class="task-footer">
-                  <div class="task-footer-left">
-                    <div class="priority-dots">
-                      <span
-                        class="priority-dot"
-                        style="--dot-color: {imp.color}; --dot-glow: {imp.glow}"
-                        title={`Importance: ${imp.label}`}
-                        aria-label={`Importance: ${imp.label}`}
-                      ></span>
-                      <span
-                        class="priority-dot"
-                        style="--dot-color: {urg.color}; --dot-glow: {urg.glow}"
-                        title={`Urgency: ${urg.label}`}
-                        aria-label={`Urgency: ${urg.label}`}
-                      ></span>
-                    </div>
-                    {#if showProjectBadge && ticketProject}
-                      <span class="task-project" title={ticketProject.name}>{ticketProject.name}</span>
-                    {/if}
+                  <div class="priority-dots">
+                    <span
+                      class="priority-dot"
+                      style="--dot-color: {imp.color}; --dot-glow: {imp.glow}"
+                      title={`Importance: ${imp.label}`}
+                      aria-label={`Importance: ${imp.label}`}
+                    ></span>
+                    <span
+                      class="priority-dot"
+                      style="--dot-color: {urg.color}; --dot-glow: {urg.glow}"
+                      title={`Urgency: ${urg.label}`}
+                      aria-label={`Urgency: ${urg.label}`}
+                    ></span>
                   </div>
 
                   <div class="task-footer-right">
@@ -680,46 +429,32 @@
   }
 
   .error-inline {
-    margin-left: auto;
     font-size: 12px;
     color: #f87171;
   }
 
-  .filter-bar {
+  .tasks-header {
     flex: 0 0 auto;
     display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 8px 12px;
-    border-radius: 12px;
-    background: #141417;
-    border: 1px solid #09090b;
-    box-shadow:
-      inset 0 2px 5px rgba(0, 0, 0, 0.55),
-      0 1px 0 rgba(255, 255, 255, 0.06);
-  }
-
-  .filter-row {
-    display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 8px 12px;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
   }
 
-  .project-filter-row {
-    gap: 6px;
-    padding-bottom: 8px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  .header-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
   }
 
   .title-search {
     position: relative;
     display: inline-flex;
     align-items: center;
-    min-width: 170px;
-    flex: 1 1 180px;
-    max-width: 240px;
-    height: 26px;
+    width: 220px;
+    height: 28px;
     padding: 0 8px;
     border-radius: 7px;
     background: #101013;
@@ -772,110 +507,6 @@
 
   .title-clear:hover {
     color: #f4f4f5;
-  }
-
-  .filter-group {
-    display: inline-flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 5px;
-  }
-
-  .filter-label {
-    font-size: 9.5px;
-    font-weight: 600;
-    letter-spacing: 0.13em;
-    color: #52525b;
-    user-select: none;
-    margin-right: 1px;
-  }
-
-  .filter-chip {
-    height: 24px;
-    padding: 0 8px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.02);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    color: #71717a;
-    font-size: 10px;
-    font-weight: 500;
-    letter-spacing: 0.06em;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    cursor: pointer;
-    transition:
-      color 140ms ease,
-      border-color 140ms ease,
-      background 140ms ease;
-  }
-
-  .filter-chip:hover {
-    color: #d4d4d8;
-    border-color: rgba(255, 255, 255, 0.16);
-  }
-
-  .filter-chip.active {
-    color: #f4f4f5;
-    background: rgba(255, 255, 255, 0.07);
-    border-color: var(--dot-color);
-  }
-
-  .chip-dot {
-    width: 5px;
-    height: 5px;
-    flex: 0 0 auto;
-    border-radius: 50%;
-    background: var(--dot-color);
-    box-shadow: 0 0 4px var(--dot-glow);
-  }
-
-  .date-select,
-  .date-input {
-    height: 24px;
-    padding: 0 7px;
-    border-radius: 7px;
-    background: #101013;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    color: #a1a1aa;
-    font-size: 10.5px;
-    outline: none;
-    color-scheme: dark;
-    transition: border-color 140ms ease, color 140ms ease;
-  }
-
-  .date-select {
-    cursor: pointer;
-  }
-
-  .date-select:hover,
-  .date-select:focus-visible,
-  .date-input:hover,
-  .date-input:focus-visible {
-    border-color: rgba(255, 255, 255, 0.2);
-    color: #e4e4e7;
-  }
-
-  .date-select.active {
-    border-color: rgba(255, 255, 255, 0.24);
-    color: #f4f4f5;
-  }
-
-  .date-select option {
-    background: #18181b;
-    color: #e4e4e7;
-  }
-
-  .date-sep {
-    font-size: 11px;
-    color: #52525b;
-  }
-
-  .filter-summary {
-    margin-left: auto;
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
   }
 
   .match-count {
@@ -1088,33 +719,11 @@
     padding-top: 2px;
   }
 
-  .task-footer-left {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-
   .priority-dots {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     flex: 0 0 auto;
-  }
-
-  .task-project {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    padding: 1px 6px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.03);
-    border: 1px solid rgba(255, 255, 255, 0.07);
-    color: #71717a;
-    font-size: 9.5px;
-    font-weight: 500;
-    letter-spacing: 0.04em;
   }
 
   .priority-dot {

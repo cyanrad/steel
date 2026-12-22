@@ -59,7 +59,6 @@ export interface AgentStreamEvent {
     | 'approval_resolved'
     | 'tickets_changed'
     | 'projects_changed'
-    | 'pages_changed'
     | 'git_comments_changed'
     | 'done'
     | 'error'

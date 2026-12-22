@@ -100,7 +100,7 @@ func benchmarkClaudeBridge(t *testing.T, dir, prompt string, legacy bool) []stri
 	}
 	r := NewRunner(st)
 	id := newRunID()
-	r.active[id] = activeRun{chatID: chat.ID, tools: runTools{providerID: "claude"}, tl: newTimeline()}
+	r.active[id] = activeRun{chatID: chat.ID, tools: toolsForPrompt("claude", prompt, false, false), tl: newTimeline()}
 	r.coordinator.RegisterRun(id, chat.ID, "Benchmark", project.ID, dir, "claude", "Sonnet", nil)
 	url := r.ensureBridge()
 	if url == "" {

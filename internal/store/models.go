@@ -62,95 +62,31 @@ func (u TicketUrgency) Valid() bool {
 	}
 }
 
-type ProjectStatus string
-
-const (
-	ProjectStatusIndefinite ProjectStatus = "indefinite"
-	ProjectStatusTodo       ProjectStatus = "todo"
-	ProjectStatusBlocked    ProjectStatus = "blocked"
-	ProjectStatusInProgress ProjectStatus = "in_progress"
-	ProjectStatusCancelled  ProjectStatus = "cancelled"
-	ProjectStatusDone       ProjectStatus = "done"
-)
-
-func (s ProjectStatus) Valid() bool {
-	switch s {
-	case ProjectStatusIndefinite, ProjectStatusTodo, ProjectStatusBlocked, ProjectStatusInProgress, ProjectStatusCancelled, ProjectStatusDone:
-		return true
-	default:
-		return false
-	}
-}
-
 type Project struct {
-	ID            string        `json:"id"`
-	Name          string        `json:"name"`
-	Folder        string        `json:"folder"`
-	Status        ProjectStatus `json:"status"`
-	Description   string        `json:"description"`
-	Documentation string        `json:"documentation"`
-	Context       string        `json:"context"`
-	CreatedAt     string        `json:"createdAt"`
-	UpdatedAt     string        `json:"updatedAt"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Folder        string `json:"folder"`
+	Description   string `json:"description"`
+	Documentation string `json:"documentation"`
+	Context       string `json:"context"`
+	CreatedAt     string `json:"createdAt"`
+	UpdatedAt     string `json:"updatedAt"`
 }
 
 type CreateProjectInput struct {
-	Name          string        `json:"name"`
-	Folder        string        `json:"folder"`
-	Status        ProjectStatus `json:"status"`
-	Description   string        `json:"description"`
-	Documentation string        `json:"documentation"`
-	Context       string        `json:"context"`
+	Name          string `json:"name"`
+	Folder        string `json:"folder"`
+	Description   string `json:"description"`
+	Documentation string `json:"documentation"`
+	Context       string `json:"context"`
 }
 
 type UpdateProjectInput struct {
-	Name          string        `json:"name"`
-	Folder        string        `json:"folder"`
-	Status        ProjectStatus `json:"status"`
-	Description   string        `json:"description"`
-	Documentation string        `json:"documentation"`
-	Context       string        `json:"context"`
-}
-
-// ProjectPage represents one markdown knowledge base page belonging to a project.
-type ProjectPage struct {
-	ID        string `json:"id"`
-	ProjectID string `json:"projectId"`
-	Slug      string `json:"slug"`
-	Title     string `json:"title"`
-	Content   string `json:"content"`
-	IsIndex   bool   `json:"isIndex"`
-	CreatedAt string `json:"createdAt"`
-	UpdatedAt string `json:"updatedAt"`
-}
-
-type UpsertProjectPageInput struct {
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Content string `json:"content"`
-	Author  string `json:"author,omitempty"`
-}
-
-// ProjectPageRevisionSummary is one lightweight commit row in the knowledge base edit history.
-type ProjectPageRevisionSummary struct {
-	ID           string `json:"id"`
-	ProjectID    string `json:"projectId"`
-	PageID       string `json:"pageId"`
-	PageTitle    string `json:"pageTitle"`
-	Action       string `json:"action"` // created | updated | deleted | restored
-	Author       string `json:"author"` // user | agent
-	BeforeTitle  string `json:"beforeTitle"`
-	AfterTitle   string `json:"afterTitle"`
-	LinesAdded   int    `json:"linesAdded"`
-	LinesRemoved int    `json:"linesRemoved"`
-	CreatedAt    string `json:"createdAt"`
-}
-
-// ProjectPageRevision includes full before/after markdown snapshots for git-style diff rendering.
-type ProjectPageRevision struct {
-	ProjectPageRevisionSummary
-	BeforeContent string `json:"beforeContent"`
-	AfterContent  string `json:"afterContent"`
+	Name          string `json:"name"`
+	Folder        string `json:"folder"`
+	Description   string `json:"description"`
+	Documentation string `json:"documentation"`
+	Context       string `json:"context"`
 }
 
 // Ticket represents either a top-level project task (ParentID == nil) or a flat leaf subtask (ParentID != nil).

@@ -49,19 +49,6 @@ func main() {
 			Handler: application.AssetFileServerFS(assets),
 			Middleware: func(next http.Handler) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-					if strings.HasPrefix(req.URL.Path, "/kb-assets/") {
-						rest := strings.TrimPrefix(req.URL.Path, "/kb-assets/")
-						parts := strings.SplitN(rest, "/", 2)
-						if len(parts) == 2 {
-							if absPath, err := st.ResolveKnowledgeAssetPath(parts[0], parts[1]); err == nil {
-								w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-								http.ServeFile(w, req, absPath)
-								return
-							}
-						}
-						http.NotFound(w, req)
-						return
-					}
 					if strings.HasPrefix(req.URL.Path, "/chat-assets/") {
 						rest := strings.TrimPrefix(req.URL.Path, "/chat-assets/")
 						parts := strings.SplitN(rest, "/", 2)

@@ -67,20 +67,13 @@ func TestDeleteProjectCleansUpOwnedAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	kbDir := filepath.Join(st.DataDir(), "knowledge", proj.ID)
 	attDir := filepath.Join(st.DataDir(), "chat-attachments", proj.ID)
-	if err := os.MkdirAll(kbDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.MkdirAll(attDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
 	if err := st.DeleteProject(proj.ID); err != nil {
 		t.Fatalf("DeleteProject: %v", err)
-	}
-	if _, err := os.Stat(kbDir); !os.IsNotExist(err) {
-		t.Fatalf("expected knowledge dir %q to be removed", kbDir)
 	}
 	if _, err := os.Stat(attDir); !os.IsNotExist(err) {
 		t.Fatalf("expected chat-attachments dir %q to be removed", attDir)

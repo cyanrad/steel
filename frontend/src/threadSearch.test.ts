@@ -2,6 +2,7 @@ import type { ChatSwitchItem } from '../bindings/steel/internal/store/models.js'
 import {
   filterThreadsForQuickSwitch,
   scoreThreadTitleMatch,
+  shouldCreateTicketOnCtrlShiftT,
   shouldOpenThreadSearchOnCtrlShiftF,
   shouldOpenThreadSwitcherOnCtrlO,
   splitSnippetHighlights,
@@ -70,6 +71,16 @@ eq(
   false,
   'Ctrl+Shift+F ignored when Home is not active',
 );
+
+// Shortcut triggers: Ctrl+Shift+T creates a ticket on Home only.
+const ctrlShiftT = { active: true, modalOpen: false, ctrlKey: true, metaKey: false, altKey: false, shiftKey: true, key: 'T', repeat: false };
+eq(shouldCreateTicketOnCtrlShiftT(ctrlShiftT), true, 'Ctrl+Shift+T opens create-ticket modal on Home');
+eq(shouldCreateTicketOnCtrlShiftT({ ...ctrlShiftT, ctrlKey: false, metaKey: true }), true, 'Cmd+Shift+T opens create-ticket modal');
+eq(shouldCreateTicketOnCtrlShiftT({ ...ctrlShiftT, shiftKey: false, key: 't' }), false, 'Plain Ctrl+T is left to Tasks navigation');
+eq(shouldCreateTicketOnCtrlShiftT({ ...ctrlShiftT, active: false }), false, 'Ctrl+Shift+T ignored when Home is not active');
+eq(shouldCreateTicketOnCtrlShiftT({ ...ctrlShiftT, modalOpen: true }), false, 'Ctrl+Shift+T ignored while a modal is open');
+eq(shouldCreateTicketOnCtrlShiftT({ ...ctrlShiftT, altKey: true }), false, 'Ctrl+Alt+Shift+T ignored');
+eq(shouldCreateTicketOnCtrlShiftT({ ...ctrlShiftT, repeat: true }), false, 'Held key does not reopen the modal');
 
 // Shortcut triggers: Ctrl+O on Home only.
 eq(

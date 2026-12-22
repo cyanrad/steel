@@ -1,30 +1,25 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { CreateProject } from '../bindings/steel/internal/store/store.js';
-  import { ProjectStatus, type Project } from '../bindings/steel/internal/store/models.js';
-  import { PROJECT_STATUS_COLUMNS } from './projectMeta.js';
+  import type { Project } from '../bindings/steel/internal/store/models.js';
 
   let {
     folder,
-    initialStatus = ProjectStatus.ProjectStatusIndefinite,
     onCreated,
     onCancel,
   }: {
     folder: string;
-    initialStatus?: ProjectStatus;
     onCreated: (project: Project) => void;
     onCancel: () => void;
   } = $props();
 
   let name = $state('');
-  let status = $state<ProjectStatus>(ProjectStatus.ProjectStatusIndefinite);
   let error = $state('');
   let saving = $state(false);
   let inputEl: HTMLInputElement | undefined = $state();
   let backdropPointerDown = false;
 
   onMount(() => {
-    status = initialStatus;
     inputEl?.focus();
   });
 
@@ -42,7 +37,6 @@
       const project = await CreateProject({
         name: trimmed,
         folder,
-        status,
         description: '',
         documentation: '',
         context: '',
@@ -87,22 +81,6 @@
         aria-label="Project name"
         disabled={saving}
       />
-
-      <div class="status-pills" role="radiogroup" aria-label="Project status">
-        {#each PROJECT_STATUS_COLUMNS as col (col.value)}
-          <button
-            type="button"
-            class="status-pill"
-            class:active={status === col.value}
-            style="--dot-color: {col.color}; --dot-glow: {col.glow}"
-            disabled={saving}
-            onclick={() => (status = col.value)}
-          >
-            <span class="pill-dot" aria-hidden="true"></span>
-            {col.label}
-          </button>
-        {/each}
-      </div>
 
       {#if error}
         <p class="error" role="alert">{error}</p>
@@ -186,47 +164,5 @@
     color: #52525b;
     overflow-wrap: anywhere;
     user-select: none;
-  }
-
-  .status-pills {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 0 2px;
-  }
-
-  .status-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 26px;
-    padding: 0 10px;
-    border-radius: 999px;
-    background: #141417;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    color: #a1a1aa;
-    font-size: 11px;
-    font-weight: 500;
-    cursor: pointer;
-    transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
-  }
-
-  .status-pill:hover {
-    color: #e4e4e7;
-    border-color: rgba(255, 255, 255, 0.2);
-  }
-
-  .status-pill.active {
-    background: #1c1c21;
-    border-color: var(--dot-color);
-    color: #f4f4f5;
-  }
-
-  .pill-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--dot-color);
-    box-shadow: 0 0 6px var(--dot-glow);
   }
 </style>

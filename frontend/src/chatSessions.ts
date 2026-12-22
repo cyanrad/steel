@@ -290,7 +290,7 @@ const matchesNavShortcut = (ctx: GlobalNavShortcutContext, key: string): boolean
   !ctx.repeat &&
   ctx.key.toLowerCase() === key;
 
-// Tasks and Projects (including knowledge pages) own their own Ctrl+N actions.
+// Tasks and Projects own their own Ctrl+N actions.
 export const shouldStartChatOnCtrlN = (ctx: GlobalNavShortcutContext, view: string): boolean =>
   view !== 'tasks' && view !== 'projects' && matchesNavShortcut(ctx, 'n');
 

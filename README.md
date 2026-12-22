@@ -8,7 +8,7 @@ An agentic coding harness built for long-running projects where quality matters.
 
 - **Multi-provider agents** — Run Claude, Cursor, and Gemini side by side with seamless context handoffs.
 - **Safe parallel threads** — Hard per-file write locks and shared decision history prevent concurrent agents from colliding.
-- **Projects, tasks & docs** — Kanban tickets, Obsidian-style `[[wiki-linked]]` knowledge pages, and approval gates built in.
+- **Projects & tasks** — Project cards, Kanban tickets, and approval gates built in.
 - **Git & GitHub workflow** — Manage branches, worktrees, diffs, PRs, and issues directly inside the app.
 
 ## Download

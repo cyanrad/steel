@@ -92,7 +92,7 @@ func TestMCPGitCommentsToolsAndPromptContext(t *testing.T) {
 	}
 
 	// Harness prompt prefix advertises open comment count and native MCP tools
-	prefix := buildTicketPromptPrefix(st, proj.ID, nil, bridgeURL, "run-gc-1")
+	prefix := buildTicketPromptPrefix(st, proj.ID, nil, true)
 	if !strings.Contains(prefix, "Open Local Git Comments: 2") {
 		t.Fatalf("expected open local git comments hint in prompt prefix, got:\n%s", prefix)
 	}

@@ -51,6 +51,7 @@
   import ThreadContentSearchModal from './ThreadContentSearchModal.svelte';
   import ThreadQuickSwitcher from './ThreadQuickSwitcher.svelte';
   import {
+    shouldCreateTicketOnCtrlShiftT,
     shouldOpenThreadSearchOnCtrlShiftF,
     shouldOpenThreadSwitcherOnCtrlO,
   } from './threadSearch.js';
@@ -99,7 +100,6 @@
     onRunningChatsChange,
     onHistoryChanged,
     onProjectsChanged,
-    onPagesChanged,
     onThreadCompleted,
   }: {
     active?: boolean;
@@ -121,7 +121,6 @@
     onRunningChatsChange?: (chatIds: string[]) => void;
     onHistoryChanged?: () => void;
     onProjectsChanged?: () => void;
-    onPagesChanged?: () => void;
     onThreadCompleted?: (ev: AgentStreamEvent) => void;
   } = $props();
 
@@ -177,6 +176,36 @@
   const knownTickets = $derived(mergeReferencedTickets(tickets, referencedTickets));
   const messageQueue = $derived(currentSession?.messageQueue ?? []);
   let inspectingTicket = $state<Ticket | null>(null);
+  let creatingTicket = $state(false);
+  let focusBeforeCreateTicket: { el: HTMLElement; range: Range | null } | null = null;
+
+  const openCreateTicket = (): void => {
+    const el = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const sel = window.getSelection();
+    const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0).cloneRange() : null;
+    focusBeforeCreateTicket = el
+      ? { el, range: range && el.contains(range.startContainer) ? range : null }
+      : null;
+    contentSearchOpen = false;
+    quickSwitchOpen = false;
+    creatingTicket = true;
+  };
+
+  // Return the caret to wherever the user was typing (usually the composer) once the modal closes.
+  const closeCreateTicket = async (): Promise<void> => {
+    creatingTicket = false;
+    const target = focusBeforeCreateTicket;
+    focusBeforeCreateTicket = null;
+    await tick();
+    if (!target?.el.isConnected) return;
+    target.el.focus({ preventScroll: true });
+    // Focusing a contenteditable puts the caret at the start; put it back where the user left it.
+    if (target.range && target.el.contains(target.range.startContainer)) {
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(target.range);
+    }
+  };
   let contentSearchOpen = $state(false);
   let quickSwitchOpen = $state(false);
   let refsOpen = $state(true);
@@ -572,11 +601,6 @@
       onProjectsChanged?.();
       return;
     }
-    if (ev.kind === 'pages_changed') {
-      onPagesChanged?.();
-      return;
-    }
-
     const key = findSessionKeyForEvent(sessions, ev);
     if (!key) return;
     const target = sessions[key];
@@ -788,6 +812,7 @@
   const handleWindowKeydown = (e: KeyboardEvent): void => {
     const otherModalOpen =
       inspectingTicket !== null ||
+      creatingTicket ||
       previewImage !== null ||
       (!contentSearchOpen &&
         !quickSwitchOpen &&
@@ -812,6 +837,13 @@
       return;
     }
 
+    if (activeProject && shouldCreateTicketOnCtrlShiftT(homeShortcutCtx)) {
+      e.preventDefault();
+      e.stopPropagation();
+      openCreateTicket();
+      return;
+    }
+
     if (shouldOpenThreadSwitcherOnCtrlO(homeShortcutCtx)) {
       e.preventDefault();
       e.stopPropagation();
@@ -826,6 +858,7 @@
         streaming,
         modalOpen:
           inspectingTicket !== null ||
+          creatingTicket ||
           previewImage !== null ||
           contentSearchOpen ||
           quickSwitchOpen,
@@ -1604,6 +1637,17 @@
       void refreshAllSessionTickets();
     }}
     onCancel={() => (inspectingTicket = null)}
+  />
+{/if}
+
+{#if creatingTicket && activeProject}
+  <TaskModal
+    projectId={activeProject.id}
+    onSaved={() => {
+      void closeCreateTicket();
+      void refreshTickets();
+    }}
+    onCancel={() => void closeCreateTicket()}
   />
 {/if}
 

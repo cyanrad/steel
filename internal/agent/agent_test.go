@@ -34,7 +34,7 @@ func TestResolveCLIModelAndEffortMatrix(t *testing.T) {
 		}
 	}
 
-	if got, err := r.ResolveCLIModel("claude", "opus", EffortMax); err != nil || got != "opus" {
+	if got, err := r.ResolveCLIModel("claude", "opus", EffortMax); err != nil || got != "claude-opus-5-6" {
 		t.Fatalf("ResolveCLIModel(claude, opus, max) = %q, err=%v", got, err)
 	}
 	if got, err := r.ResolveCLIModel("claude", "sonnet", EffortXHigh); err != nil || got != "claude-sonnet-5-6" {

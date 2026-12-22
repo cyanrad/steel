@@ -237,7 +237,15 @@ func (r *Runner) dispatchMCPRequest(ctx context.Context, req jsonRPCRequest, cal
 		if callCtx.computerOnly {
 			tools = computerUseMCPTools()
 		} else {
-			tools = append(steelMCPTools(), requestToolMCPTool())
+			scope := r.toolsForRun(callCtx.runID)
+			for _, tool := range steelMCPTools() {
+				if scope.advertises(tool.Name) {
+					tools = append(tools, tool)
+				}
+			}
+			if len(scope.requestable()) > 0 {
+				tools = append(tools, requestToolMCPTool())
+			}
 			if callCtx.computerUse {
 				tools = append(tools, computerUseMCPTools()...)
 			}
@@ -278,6 +286,25 @@ func (r *Runner) dispatchMCPRequest(ctx context.Context, req jsonRPCRequest, cal
 	}
 }
 
+func (t runTools) advertises(name string) bool {
+	switch name {
+	case "create_ticket":
+		return t.createTicket
+	case "update_checklist":
+		return t.checklist
+	case "list_tickets", "get_ticket", "update_ticket", "delete_ticket":
+		return t.tickets || t.providerID == ""
+	case "list_projects", "get_project", "create_project", "update_project":
+		return t.projects || t.providerID == ""
+	case "list_active_threads", "get_thread_context", "get_file_context", "write_file_context", "release_file_lock":
+		return t.coordination || t.providerID == ""
+	case "list_git_comments", "resolve_git_comment":
+		return t.gitComments || t.providerID == ""
+	default:
+		return true
+	}
+}
+
 func steelMCPTools() []mcpToolDef {
 	return []mcpToolDef{
 		{
@@ -310,7 +337,6 @@ func steelMCPTools() []mcpToolDef {
 				"properties": map[string]any{
 					"name":          map[string]any{"type": "string", "description": "Display name for the project."},
 					"folder":        map[string]any{"type": "string", "description": "Absolute path to an existing local folder."},
-					"status":        map[string]any{"type": "string", "enum": []string{"indefinite", "todo", "blocked", "in_progress", "cancelled", "done"}, "description": "Project Kanban column (default: indefinite)."},
 					"description":   map[string]any{"type": "string", "description": "Short project summary."},
 					"documentation": map[string]any{"type": "string", "description": "Project documentation notes."},
 					"context":       map[string]any{"type": "string", "description": "Additional project context for agents."},
@@ -326,93 +352,9 @@ func steelMCPTools() []mcpToolDef {
 					"project_id":    map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Steel project."},
 					"name":          map[string]any{"type": "string", "description": "Updated project name."},
 					"folder":        map[string]any{"type": "string", "description": "Updated local folder path."},
-					"status":        map[string]any{"type": "string", "enum": []string{"indefinite", "todo", "blocked", "in_progress", "cancelled", "done"}, "description": "Updated project Kanban status."},
 					"description":   map[string]any{"type": "string", "description": "Updated project description."},
 					"documentation": map[string]any{"type": "string", "description": "Updated project documentation."},
 					"context":       map[string]any{"type": "string", "description": "Updated project context."},
-				},
-			},
-		},
-		{
-			Name:        "get_project_diagram",
-			Description: "Read the active project's high-level architecture graph, revision, and this run's changed paths and seq. Revision 0 means no diagram.",
-			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
-		},
-		{
-			Name:        "review_project_diagram",
-			Description: "Review the latest get_project_diagram snapshot. Supply unchanged=true for implementation-only edits OR graph with the complete minimally updated architecture. Preserve existing IDs. Cannot create diagrams.",
-			InputSchema: diagramReviewSchema(),
-		},
-		{
-			Name:        "list_project_pages",
-			Description: "List all Obsidian-style markdown knowledge base pages for a project (defaults to the current active project).",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"project_id": map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Steel project."},
-				},
-			},
-		},
-		{
-			Name:        "get_project_page",
-			Description: "Read a project knowledge base page by page_id or title/slug, returning its markdown content, outgoing [[wiki links]], and backlinks.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"project_id": map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Steel project."},
-					"page_id":    map[string]any{"type": "string", "description": "Page ID (optional if title is provided)."},
-					"title":      map[string]any{"type": "string", "description": "Page title or slug (optional if page_id is provided)."},
-				},
-			},
-		},
-		{
-			Name:        "upsert_project_page",
-			Description: "Create or update a markdown knowledge base page for the project. Use Obsidian [[Page Title]] links to connect related notes.",
-			InputSchema: map[string]any{
-				"type":     "object",
-				"required": []string{"title", "content"},
-				"properties": map[string]any{
-					"project_id": map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Steel project."},
-					"page_id":    map[string]any{"type": "string", "description": "Optional existing page ID when renaming or targeting by ID."},
-					"title":      map[string]any{"type": "string", "description": "Page title (e.g. 'Architecture', 'Auth Flow')."},
-					"content":    map[string]any{"type": "string", "description": "Full markdown content of the page."},
-				},
-			},
-		},
-		{
-			Name:        "append_project_page",
-			Description: "Append new markdown discoveries or notes to an existing project knowledge base page (or create it if it does not exist yet).",
-			InputSchema: map[string]any{
-				"type":     "object",
-				"required": []string{"title", "content"},
-				"properties": map[string]any{
-					"project_id": map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Steel project."},
-					"title":      map[string]any{"type": "string", "description": "Target page title, slug, or ID."},
-					"content":    map[string]any{"type": "string", "description": "Markdown text to append to the page."},
-				},
-			},
-		},
-		{
-			Name:        "search_project_pages",
-			Description: "Search across all knowledge base page titles and markdown bodies in a project.",
-			InputSchema: map[string]any{
-				"type":     "object",
-				"required": []string{"query"},
-				"properties": map[string]any{
-					"project_id": map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Steel project."},
-					"query":      map[string]any{"type": "string", "description": "Case-insensitive search substring."},
-				},
-			},
-		},
-		{
-			Name:        "delete_project_page",
-			Description: "Delete a non-index knowledge base page by page_id or title.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"project_id": map[string]any{"type": "string", "description": "Optional project ID; defaults to the current Steel project."},
-					"page_id":    map[string]any{"type": "string", "description": "Page ID to delete (optional if title is provided)."},
-					"title":      map[string]any{"type": "string", "description": "Page title or slug to delete (optional if page_id is provided)."},
 				},
 			},
 		},
@@ -447,7 +389,7 @@ func steelMCPTools() []mcpToolDef {
 		},
 		{
 			Name:        "create_ticket",
-			Description: "Create a new Steel ticket (task) or subtask under the current project (or specified project_id).",
+			Description: "Create only the Steel ticket or subtask explicitly requested by the user.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"title"},
@@ -479,6 +421,7 @@ func steelMCPTools() []mcpToolDef {
 					"description":   map[string]any{"type": "string", "description": "Updated description."},
 					"documentation": map[string]any{"type": "string", "description": "Updated documentation."},
 					"context":       map[string]any{"type": "string", "description": "Updated context."},
+					"project_id":    map[string]any{"type": "string", "description": "Move the top-level ticket (with its subtasks, images, and prompt history) to this project. Executes immediately."},
 				},
 			},
 		},
@@ -626,7 +569,7 @@ func steelMCPTools() []mcpToolDef {
 		},
 		{
 			Name:        "update_checklist",
-			Description: "Create or update the live 'WORKING ON' progress checklist card in the Steel chat UI. Use for multi-step or non-trivial tasks when a native checklist tool is not used; skip for quick questions or simple 1-2 step tasks.",
+			Description: "Display a live checklist only when explicitly requested by the user.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"items"},
@@ -822,12 +765,11 @@ func (r *Runner) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 
 	case "create_project":
 		var args struct {
-			Name          string              `json:"name"`
-			Folder        string              `json:"folder"`
-			Status        store.ProjectStatus `json:"status"`
-			Description   string              `json:"description"`
-			Documentation string              `json:"documentation"`
-			Context       string              `json:"context"`
+			Name          string `json:"name"`
+			Folder        string `json:"folder"`
+			Description   string `json:"description"`
+			Documentation string `json:"documentation"`
+			Context       string `json:"context"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return mcpErrorResult("invalid arguments: " + err.Error())
@@ -835,7 +777,6 @@ func (r *Runner) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		created, err := r.store.CreateProject(store.CreateProjectInput{
 			Name:          args.Name,
 			Folder:        args.Folder,
-			Status:        args.Status,
 			Description:   args.Description,
 			Documentation: args.Documentation,
 			Context:       args.Context,
@@ -848,13 +789,12 @@ func (r *Runner) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 
 	case "update_project":
 		var args struct {
-			ProjectID     string               `json:"project_id"`
-			Name          *string              `json:"name"`
-			Folder        *string              `json:"folder"`
-			Status        *store.ProjectStatus `json:"status"`
-			Description   *string              `json:"description"`
-			Documentation *string              `json:"documentation"`
-			Context       *string              `json:"context"`
+			ProjectID     string  `json:"project_id"`
+			Name          *string `json:"name"`
+			Folder        *string `json:"folder"`
+			Description   *string `json:"description"`
+			Documentation *string `json:"documentation"`
+			Context       *string `json:"context"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return mcpErrorResult("invalid arguments: " + err.Error())
@@ -873,7 +813,6 @@ func (r *Runner) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		in := store.UpdateProjectInput{
 			Name:          current.Name,
 			Folder:        current.Folder,
-			Status:        current.Status,
 			Description:   current.Description,
 			Documentation: current.Documentation,
 			Context:       current.Context,
@@ -883,9 +822,6 @@ func (r *Runner) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		}
 		if args.Folder != nil {
 			in.Folder = *args.Folder
-		}
-		if args.Status != nil {
-			in.Status = *args.Status
 		}
 		if args.Description != nil {
 			in.Description = *args.Description
@@ -902,194 +838,6 @@ func (r *Runner) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		}
 		r.send(StreamEvent{Kind: "projects_changed"})
 		return mcpJSONResult(updated)
-
-	case "get_project_diagram", "review_project_diagram":
-		return r.diagramTool(name, rawArgs, callCtx)
-
-	case "list_project_pages":
-		var args struct {
-			ProjectID string `json:"project_id"`
-		}
-		if err := json.Unmarshal(rawArgs, &args); err != nil {
-			return mcpErrorResult("invalid arguments: " + err.Error())
-		}
-		projectID := strings.TrimSpace(args.ProjectID)
-		if projectID == "" {
-			projectID = callCtx.projectID
-		}
-		if projectID == "" {
-			return mcpErrorResult("project_id is required")
-		}
-		pages, err := r.store.ListProjectPages(projectID)
-		if err != nil {
-			return mcpErrorResult(err.Error())
-		}
-		type pageSummary struct {
-			ID        string   `json:"id"`
-			Slug      string   `json:"slug"`
-			Title     string   `json:"title"`
-			IsIndex   bool     `json:"isIndex"`
-			Links     []string `json:"links"`
-			UpdatedAt string   `json:"updatedAt"`
-		}
-		summaries := make([]pageSummary, 0, len(pages))
-		for _, p := range pages {
-			summaries = append(summaries, pageSummary{
-				ID:        p.ID,
-				Slug:      p.Slug,
-				Title:     p.Title,
-				IsIndex:   p.IsIndex,
-				Links:     store.ExtractWikiLinks(p.Content),
-				UpdatedAt: p.UpdatedAt,
-			})
-		}
-		return mcpJSONResult(summaries)
-
-	case "get_project_page":
-		var args struct {
-			ProjectID string `json:"project_id"`
-			PageID    string `json:"page_id"`
-			Title     string `json:"title"`
-		}
-		if err := json.Unmarshal(rawArgs, &args); err != nil {
-			return mcpErrorResult("invalid arguments: " + err.Error())
-		}
-		projectID := strings.TrimSpace(args.ProjectID)
-		if projectID == "" {
-			projectID = callCtx.projectID
-		}
-		var page store.ProjectPage
-		var err error
-		if strings.TrimSpace(args.PageID) != "" {
-			page, err = r.store.GetProjectPage(strings.TrimSpace(args.PageID))
-		} else {
-			if projectID == "" {
-				return mcpErrorResult("project_id is required when looking up by title")
-			}
-			title := strings.TrimSpace(args.Title)
-			if title == "" {
-				page, err = r.store.EnsureProjectIndexPage(projectID)
-			} else {
-				_, _ = r.store.EnsureProjectIndexPage(projectID)
-				page, err = r.store.GetProjectPageByTitle(projectID, title)
-			}
-		}
-		if err != nil {
-			return mcpErrorResult(err.Error())
-		}
-		backlinks, _ := r.store.ListProjectPageBacklinks(page.ProjectID, page.Title)
-		backlinkTitles := make([]string, 0, len(backlinks))
-		for _, b := range backlinks {
-			backlinkTitles = append(backlinkTitles, b.Title)
-		}
-		return mcpJSONResult(map[string]any{
-			"page":      page,
-			"links":     store.ExtractWikiLinks(page.Content),
-			"backlinks": backlinkTitles,
-		})
-
-	case "upsert_project_page":
-		var args struct {
-			ProjectID string `json:"project_id"`
-			PageID    string `json:"page_id"`
-			Title     string `json:"title"`
-			Content   string `json:"content"`
-		}
-		if err := json.Unmarshal(rawArgs, &args); err != nil {
-			return mcpErrorResult("invalid arguments: " + err.Error())
-		}
-		projectID := strings.TrimSpace(args.ProjectID)
-		if projectID == "" {
-			projectID = callCtx.projectID
-		}
-		if projectID == "" {
-			return mcpErrorResult("project_id is required")
-		}
-		saved, err := r.store.UpsertProjectPage(projectID, store.UpsertProjectPageInput{
-			ID:      args.PageID,
-			Title:   args.Title,
-			Content: args.Content,
-			Author:  "agent",
-		})
-		if err != nil {
-			return mcpErrorResult(err.Error())
-		}
-		r.send(StreamEvent{Kind: "pages_changed"})
-		return mcpJSONResult(saved)
-
-	case "append_project_page":
-		var args struct {
-			ProjectID string `json:"project_id"`
-			Title     string `json:"title"`
-			Content   string `json:"content"`
-		}
-		if err := json.Unmarshal(rawArgs, &args); err != nil {
-			return mcpErrorResult("invalid arguments: " + err.Error())
-		}
-		projectID := strings.TrimSpace(args.ProjectID)
-		if projectID == "" {
-			projectID = callCtx.projectID
-		}
-		if projectID == "" {
-			return mcpErrorResult("project_id is required")
-		}
-		saved, err := r.store.AppendProjectPageWithAuthor(projectID, args.Title, args.Content, "agent")
-		if err != nil {
-			return mcpErrorResult(err.Error())
-		}
-		r.send(StreamEvent{Kind: "pages_changed"})
-		return mcpJSONResult(saved)
-
-	case "search_project_pages":
-		var args struct {
-			ProjectID string `json:"project_id"`
-			Query     string `json:"query"`
-		}
-		if err := json.Unmarshal(rawArgs, &args); err != nil {
-			return mcpErrorResult("invalid arguments: " + err.Error())
-		}
-		projectID := strings.TrimSpace(args.ProjectID)
-		if projectID == "" {
-			projectID = callCtx.projectID
-		}
-		if projectID == "" {
-			return mcpErrorResult("project_id is required")
-		}
-		pages, err := r.store.SearchProjectPages(projectID, args.Query)
-		if err != nil {
-			return mcpErrorResult(err.Error())
-		}
-		return mcpJSONResult(pages)
-
-	case "delete_project_page":
-		var args struct {
-			ProjectID string `json:"project_id"`
-			PageID    string `json:"page_id"`
-			Title     string `json:"title"`
-		}
-		if err := json.Unmarshal(rawArgs, &args); err != nil {
-			return mcpErrorResult("invalid arguments: " + err.Error())
-		}
-		pageID := strings.TrimSpace(args.PageID)
-		if pageID == "" {
-			projectID := strings.TrimSpace(args.ProjectID)
-			if projectID == "" {
-				projectID = callCtx.projectID
-			}
-			if projectID == "" || strings.TrimSpace(args.Title) == "" {
-				return mcpErrorResult("page_id or title is required")
-			}
-			p, err := r.store.GetProjectPageByTitle(projectID, args.Title)
-			if err != nil {
-				return mcpErrorResult(err.Error())
-			}
-			pageID = p.ID
-		}
-		if err := r.store.DeleteProjectPageWithAuthor(pageID, "agent"); err != nil {
-			return mcpErrorResult(err.Error())
-		}
-		r.send(StreamEvent{Kind: "pages_changed"})
-		return mcpJSONResult(map[string]any{"deleted": true, "pageId": pageID})
 
 	case "list_tickets":
 		var args struct {
@@ -1154,6 +902,9 @@ func (r *Runner) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		return mcpJSONResult(resp)
 
 	case "create_ticket":
+		if !r.toolsForRun(callCtx.runID).createTicket {
+			return mcpErrorResult("Ticket creation requires an explicit user request")
+		}
 		var args struct {
 			ProjectID     string                 `json:"project_id"`
 			ParentID      *string                `json:"parent_id"`
@@ -1214,6 +965,7 @@ func (r *Runner) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 			Description   *string                 `json:"description"`
 			Documentation *string                 `json:"documentation"`
 			Context       *string                 `json:"context"`
+			ProjectID     string                  `json:"project_id"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return mcpErrorResult("invalid arguments: " + err.Error())
@@ -1225,6 +977,13 @@ func (r *Runner) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		current, err := r.store.GetTicket(ticketID)
 		if err != nil {
 			return mcpErrorResult(err.Error())
+		}
+		// Moving between projects executes first so a pending done/cancel approval still sees the moved ticket.
+		if target := strings.TrimSpace(args.ProjectID); target != "" && target != current.ProjectID {
+			if current, err = r.store.MoveTicket(ticketID, target); err != nil {
+				return mcpErrorResult(err.Error())
+			}
+			r.send(StreamEvent{Kind: "tickets_changed"})
 		}
 		in := store.UpdateTicketInput{
 			ParentID:      current.ParentID,
@@ -1489,9 +1248,6 @@ func (r *Runner) executeMCPTool(ctx context.Context, name string, rawArgs json.R
 		entry, err := r.store.WriteFileContext(projectID, args.FilePath, callCtx.chatID, args.Decision)
 		if err != nil {
 			return mcpErrorResult(err.Error())
-		}
-		if projectID == callCtx.projectID {
-			r.noteDiagramEdit(projectID, callCtx.runID, map[string]any{"path": args.FilePath})
 		}
 		return mcpJSONResult(entry)
 

@@ -80,16 +80,39 @@ func TestMCPProtocolAndProjectTicketTools(t *testing.T) {
 
 	r := NewRunner(st)
 	r.mu.Lock()
-	r.active["run-mcp"] = activeRun{cancel: func() {}, chatID: chat.ID}
+	r.active["run-mcp"] = activeRun{cancel: func() {}, chatID: chat.ID, tools: toolsForPrompt("codex", "Create a ticket for project threads and git comments with a checklist", false, false)}
+	r.active["run-plain"] = activeRun{cancel: func() {}, chatID: chat.ID, tools: toolsForPrompt("codex", "Fix the parser", false, false)}
 	r.mu.Unlock()
 
-	events := make(chan StreamEvent, 32)
+	events := make(chan StreamEvent, 64)
 	BindEmitter(r, func(ev StreamEvent) {
 		events <- ev
 	})
 	baseURL := r.ensureBridge()
 	endpoint := buildMCPEndpointURL(baseURL, proj.ID, "run-mcp", chat.ID)
 	headers := buildMCPHeaders(proj.ID, "run-mcp", chat.ID)
+
+	// A cached tool name cannot confer permission on another run.
+	plain := buildMCPEndpointURL(baseURL, proj.ID, "run-plain", chat.ID)
+	_, catalog := postMCP(t, plain, nil, map[string]any{"jsonrpc": "2.0", "id": 98, "method": "tools/list"})
+	var ordinary struct {
+		Result struct {
+			Tools []mcpToolDef `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(catalog, &ordinary); err != nil || len(ordinary.Result.Tools) != 2 {
+		t.Fatalf("unexpected ordinary catalog %s", catalog)
+	}
+	full, _ := json.Marshal(append(steelMCPTools(), requestToolMCPTool()))
+	lean, _ := json.Marshal(ordinary.Result.Tools)
+	t.Logf("Steel tool schemas: %d bytes ordinary, %d bytes full", len(lean), len(full))
+	_, denied := postMCP(t, plain, nil, map[string]any{
+		"jsonrpc": "2.0", "id": 99, "method": "tools/call",
+		"params": map[string]any{"name": "create_ticket", "arguments": map[string]any{"title": "Unrequested"}},
+	})
+	if !decodeToolCallJSON(t, denied, nil) || !bytes.Contains(denied, []byte("explicit user request")) {
+		t.Fatalf("expected ticket creation denial, got %s", denied)
+	}
 
 	// 1) initialize handshake
 	resp, body := postMCP(t, endpoint, headers, map[string]any{
@@ -137,8 +160,6 @@ func TestMCPProtocolAndProjectTicketTools(t *testing.T) {
 	}
 	for _, expected := range []string{
 		"list_projects", "get_project", "create_project", "update_project",
-		"list_project_pages", "get_project_page", "upsert_project_page",
-		"append_project_page", "search_project_pages", "delete_project_page",
 		"list_tickets", "get_ticket", "create_ticket", "update_ticket", "delete_ticket",
 		"list_git_comments", "resolve_git_comment",
 		"list_active_threads", "get_thread_context", "get_file_context", "write_file_context", "release_file_lock",
@@ -146,6 +167,11 @@ func TestMCPProtocolAndProjectTicketTools(t *testing.T) {
 	} {
 		if !foundTools[expected] {
 			t.Fatalf("missing expected MCP tool %q in %v", expected, foundTools)
+		}
+	}
+	for _, removed := range []string{"list_project_pages", "upsert_project_page", "get_project_diagram", "review_project_diagram"} {
+		if foundTools[removed] {
+			t.Fatalf("removed MCP tool %q is still advertised", removed)
 		}
 	}
 
@@ -172,13 +198,12 @@ func TestMCPProtocolAndProjectTicketTools(t *testing.T) {
 			"arguments": map[string]any{
 				"name":        "SecondProj",
 				"folder":      secondDir,
-				"status":      "todo",
 				"description": "initial",
 			},
 		},
 	})
 	var secondProj store.Project
-	if isErr := decodeToolCallJSON(t, body, &secondProj); isErr || secondProj.Name != "SecondProj" || secondProj.Status != store.ProjectStatusTodo {
+	if isErr := decodeToolCallJSON(t, body, &secondProj); isErr || secondProj.Name != "SecondProj" || secondProj.Description != "initial" {
 		t.Fatalf("create_project failed: isErr=%v proj=%+v", isErr, secondProj)
 	}
 
@@ -190,13 +215,12 @@ func TestMCPProtocolAndProjectTicketTools(t *testing.T) {
 			"name": "update_project",
 			"arguments": map[string]any{
 				"project_id":    secondProj.ID,
-				"status":        "in_progress",
 				"documentation": "updated docs",
 			},
 		},
 	})
 	var updatedProj store.Project
-	if isErr := decodeToolCallJSON(t, body, &updatedProj); isErr || updatedProj.Documentation != "updated docs" || updatedProj.Description != "initial" || updatedProj.Status != store.ProjectStatusInProgress {
+	if isErr := decodeToolCallJSON(t, body, &updatedProj); isErr || updatedProj.Documentation != "updated docs" || updatedProj.Description != "initial" || updatedProj.Name != "SecondProj" {
 		t.Fatalf("update_project partial patch failed: isErr=%v proj=%+v", isErr, updatedProj)
 	}
 
@@ -331,6 +355,28 @@ func TestMCPProtocolAndProjectTicketTools(t *testing.T) {
 		t.Fatalf("expected ticket status done after approval, got %+v", afterDone)
 	}
 
+	// 8b) update_ticket with project_id moves the ticket and its subtasks to another project
+	_, body = postMCP(t, endpoint, headers, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      14,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "update_ticket",
+			"arguments": map[string]any{
+				"ticket_id":  createdTicket.ID,
+				"project_id": secondProj.ID,
+				"urgency":    "asap",
+			},
+		},
+	})
+	var movedTicket store.Ticket
+	if isErr := decodeToolCallJSON(t, body, &movedTicket); isErr || movedTicket.ProjectID != secondProj.ID || movedTicket.Urgency != store.UrgencyASAP {
+		t.Fatalf("update_ticket project_id move failed: isErr=%v ticket=%+v", isErr, movedTicket)
+	}
+	if movedSub, _ := st.GetTicket(subtask.ID); movedSub.ProjectID != secondProj.ID {
+		t.Fatalf("subtask did not move with parent: %+v", movedSub)
+	}
+
 	// 9) delete_ticket queues non-blocking delete approval
 	_, body = postMCP(t, endpoint, headers, map[string]any{
 		"jsonrpc": "2.0",
@@ -351,103 +397,8 @@ func TestMCPProtocolAndProjectTicketTools(t *testing.T) {
 		t.Fatalf("expected ticket to remain after denying delete, err=%v", err)
 	}
 
-	// 10) Project knowledge base MCP tools: upsert, append, get (links + backlinks), list, search, delete
-	_, body = postMCP(t, endpoint, headers, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      14,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name": "upsert_project_page",
-			"arguments": map[string]any{
-				"title":   "Architecture",
-				"content": "# Architecture\n\nSee [[Auth Flow]] for details.",
-			},
-		},
-	})
-	var archPage store.ProjectPage
-	if isErr := decodeToolCallJSON(t, body, &archPage); isErr || archPage.Slug != "architecture" {
-		t.Fatalf("upsert_project_page failed: isErr=%v page=%+v", isErr, archPage)
-	}
-
-	_, body = postMCP(t, endpoint, headers, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      15,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name": "append_project_page",
-			"arguments": map[string]any{
-				"title":   "Auth Flow",
-				"content": "Uses JWT with rotating refresh tokens.",
-			},
-		},
-	})
-	var authPage store.ProjectPage
-	if isErr := decodeToolCallJSON(t, body, &authPage); isErr || !strings.Contains(authPage.Content, "JWT") {
-		t.Fatalf("append_project_page failed: isErr=%v page=%+v", isErr, authPage)
-	}
-
-	_, body = postMCP(t, endpoint, headers, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      16,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name":      "get_project_page",
-			"arguments": map[string]any{"title": "Auth Flow"},
-		},
-	})
-	var pageDetail struct {
-		Page      store.ProjectPage `json:"page"`
-		Links     []string          `json:"links"`
-		Backlinks []string          `json:"backlinks"`
-	}
-	if isErr := decodeToolCallJSON(t, body, &pageDetail); isErr || len(pageDetail.Backlinks) != 1 || pageDetail.Backlinks[0] != "Architecture" {
-		t.Fatalf("get_project_page backlinks failed: isErr=%v detail=%+v", isErr, pageDetail)
-	}
-
-	_, body = postMCP(t, endpoint, headers, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      17,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name":      "search_project_pages",
-			"arguments": map[string]any{"query": "rotating refresh"},
-		},
-	})
-	var searched []store.ProjectPage
-	if isErr := decodeToolCallJSON(t, body, &searched); isErr || len(searched) != 1 || searched[0].ID != authPage.ID {
-		t.Fatalf("search_project_pages failed: isErr=%v searched=%+v", isErr, searched)
-	}
-
-	_, body = postMCP(t, endpoint, headers, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      18,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name":      "list_project_pages",
-			"arguments": map[string]any{},
-		},
-	})
-	var pageSummaries []map[string]any
-	if isErr := decodeToolCallJSON(t, body, &pageSummaries); isErr || len(pageSummaries) < 2 {
-		t.Fatalf("list_project_pages failed: isErr=%v count=%d", isErr, len(pageSummaries))
-	}
-
-	_, body = postMCP(t, endpoint, headers, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      19,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name":      "delete_project_page",
-			"arguments": map[string]any{"title": "Auth Flow"},
-		},
-	})
-	var delRes map[string]any
-	if isErr := decodeToolCallJSON(t, body, &delRes); isErr || delRes["deleted"] != true {
-		t.Fatalf("delete_project_page failed: isErr=%v res=%+v", isErr, delRes)
-	}
-
-	// Verify projects_changed, tickets_changed, and pages_changed stream events were emitted
-	var sawProjectsChanged, sawTicketsChanged, sawPagesChanged bool
+	// Verify projects_changed and tickets_changed stream events were emitted
+	var sawProjectsChanged, sawTicketsChanged bool
 	close(events)
 	for ev := range events {
 		if ev.Kind == "projects_changed" {
@@ -456,12 +407,9 @@ func TestMCPProtocolAndProjectTicketTools(t *testing.T) {
 		if ev.Kind == "tickets_changed" {
 			sawTicketsChanged = true
 		}
-		if ev.Kind == "pages_changed" {
-			sawPagesChanged = true
-		}
 	}
-	if !sawProjectsChanged || !sawTicketsChanged || !sawPagesChanged {
-		t.Fatalf("expected projects_changed=%v tickets_changed=%v pages_changed=%v", sawProjectsChanged, sawTicketsChanged, sawPagesChanged)
+	if !sawProjectsChanged || !sawTicketsChanged {
+		t.Fatalf("expected projects_changed=%v tickets_changed=%v", sawProjectsChanged, sawTicketsChanged)
 	}
 }
 

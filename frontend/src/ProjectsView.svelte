@@ -1,19 +1,18 @@
 <script lang="ts">
+  import IconButton from './IconButton.svelte';
   import {
     DeleteProject,
     OpenProjectFolder,
     RenameProject,
-    UpdateProject,
   } from '../bindings/steel/internal/store/store.js';
-  import { ProjectStatus, type Project } from '../bindings/steel/internal/store/models.js';
-  import { PROJECT_STATUS_COLUMNS, normalizeProjectStatus } from './projectMeta.js';
+  import type { Project } from '../bindings/steel/internal/store/models.js';
   import { clearOnEscape } from './searchInput.js';
 
   let {
     projects,
     selectedProjectId,
     picking = false,
-    onOpenProject,
+    onSelectProject,
     onOpenProjectTasks,
     onAddProject,
     onProjectUpdated,
@@ -22,19 +21,16 @@
     projects: Project[];
     selectedProjectId: string | null;
     picking?: boolean;
-    onOpenProject: (project: Project) => void;
+    onSelectProject: (project: Project) => void;
     onOpenProjectTasks: (project: Project) => void;
-    onAddProject: (status?: ProjectStatus) => void;
+    onAddProject: () => void;
     onProjectUpdated: (project: Project) => void;
     onProjectDeleted: (projectId: string) => void;
   } = $props();
 
   let filterText = $state('');
   let searchInputEl: HTMLInputElement | undefined = $state();
-  let draggedId = $state<string | null>(null);
-  let dropColumn = $state<ProjectStatus | null>(null);
   let error = $state('');
-  let optimisticStatuses = $state<Record<string, ProjectStatus>>({});
   let renameTarget = $state<Project | null>(null);
   let renameDraft = $state('');
   let renameError = $state('');
@@ -44,22 +40,21 @@
   let deleting = $state(false);
   let deleteBackdropPointerDown = false;
 
+  // Alphabetical order keeps cards from jumping around when the active project changes elsewhere.
+  const sortedProjects = $derived(
+    [...projects].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })),
+  );
+
   const filteredProjects = $derived.by(() => {
     const q = filterText.trim().toLowerCase();
-    if (!q) return projects;
-    return projects.filter(
+    if (!q) return sortedProjects;
+    return sortedProjects.filter(
       (p) =>
         p.name.toLowerCase().includes(q) ||
         p.folder.toLowerCase().includes(q) ||
         (p.description ?? '').toLowerCase().includes(q),
     );
   });
-
-  const effectiveStatus = (project: Project): ProjectStatus =>
-    optimisticStatuses[project.id] ?? normalizeProjectStatus(project.status);
-
-  const projectsByStatus = (status: ProjectStatus): Project[] =>
-    filteredProjects.filter((p) => effectiveStatus(p) === status);
 
   const handleKeydown = (e: KeyboardEvent): void => {
     if (renameTarget) return;
@@ -78,7 +73,7 @@
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'n') {
       if (picking || pendingDelete) return;
       e.preventDefault();
-      onAddProject(ProjectStatus.ProjectStatusIndefinite);
+      onAddProject();
     }
   };
 
@@ -93,7 +88,6 @@
   };
 
   const startRename = (project: Project): void => {
-    if (optimisticStatuses[project.id]) return;
     error = '';
     renameError = '';
     renameDraft = project.name;
@@ -143,50 +137,6 @@
       deleting = false;
     }
   };
-
-  const handleDragStart = (e: DragEvent, project: Project): void => {
-    draggedId = project.id;
-    e.dataTransfer?.setData('text/plain', project.id);
-    if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
-  };
-
-  const handleDragEnd = (): void => {
-    draggedId = null;
-    dropColumn = null;
-  };
-
-  const handleDrop = async (e: DragEvent, targetStatus: ProjectStatus): Promise<void> => {
-    e.preventDefault();
-    const id = draggedId ?? e.dataTransfer?.getData('text/plain') ?? null;
-    draggedId = null;
-    dropColumn = null;
-    if (!id) return;
-
-    const current = projects.find((p) => p.id === id);
-    if (!current || effectiveStatus(current) === targetStatus) return;
-
-    error = '';
-    optimisticStatuses = { ...optimisticStatuses, [current.id]: targetStatus };
-    try {
-      const updated = await UpdateProject(current.id, {
-        name: current.name,
-        folder: current.folder,
-        status: targetStatus,
-        description: current.description ?? '',
-        documentation: current.documentation ?? '',
-        context: current.context ?? '',
-      });
-      const next = { ...optimisticStatuses };
-      delete next[current.id];
-      optimisticStatuses = next;
-      onProjectUpdated(updated);
-    } catch (err) {
-      const next = { ...optimisticStatuses };
-      delete next[current.id];
-      optimisticStatuses = next;
-      error = err instanceof Error ? err.message : String(err);
-    }
-  };
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
@@ -227,164 +177,129 @@
           </button>
         {/if}
       </div>
+      <IconButton icon="add" label="Add project (Ctrl+N)" disabled={picking} onclick={onAddProject} />
     </div>
   </div>
 
-  <div class="board">
-    {#each PROJECT_STATUS_COLUMNS as col (col.value)}
-      {@const colProjects = projectsByStatus(col.value)}
-      <section
-        class="column"
-        class:indefinite={col.value === ProjectStatus.ProjectStatusIndefinite}
-        class:drop-active={dropColumn === col.value}
-        style="--col-color: {col.color}; --col-glow: {col.glow}"
-        aria-label={col.label}
-        ondragover={(e) => {
-          e.preventDefault();
-          dropColumn = col.value;
-        }}
-        ondragleave={(e) => {
-          if (e.currentTarget === e.target) dropColumn = null;
-        }}
-        ondrop={(e) => void handleDrop(e, col.value)}
-      >
-        <header class="col-header">
-          <div class="col-left">
-            <h2 class="col-title">{col.label}</h2>
-            <span class="col-dot" aria-hidden="true"></span>
-          </div>
-
-          <div class="col-right">
-            <span class="col-count">[ {colProjects.length} ]</span>
-            <button
-              type="button"
-              class="col-add"
-              title={`Add project to ${col.label}`}
-              aria-label={`Add project to ${col.label}`}
-              disabled={picking}
-              onclick={() => onAddProject(col.value)}
-            >
-              +
-            </button>
-          </div>
-        </header>
-
-        <div class="col-cards">
-          {#each colProjects as project (project.id)}
-            <div
-              class="project-card"
-              class:selected={project.id === selectedProjectId}
-              class:dragging={draggedId === project.id}
-              role="button"
-              tabindex="0"
-              draggable="true"
-              title={`Open ${project.name} knowledge base`}
-              ondragstart={(e) => handleDragStart(e, project)}
-              ondragend={handleDragEnd}
-              onclick={() => onOpenProject(project)}
-              onkeydown={(e) => {
-                if (e.target !== e.currentTarget) return;
-                if (e.key === 'F2') {
-                  e.preventDefault();
+  {#if filteredProjects.length > 0}
+    <div class="grid">
+      {#each filteredProjects as project (project.id)}
+        {@const selected = project.id === selectedProjectId}
+        <div
+          class="project-card"
+          class:selected
+          role="button"
+          tabindex="0"
+          aria-pressed={selected}
+          title={selected ? `${project.name} is the active project` : `Make ${project.name} the active project`}
+          onclick={() => onSelectProject(project)}
+          onkeydown={(e) => {
+            if (e.target !== e.currentTarget) return;
+            if (e.key === 'F2') {
+              e.preventDefault();
+              startRename(project);
+              return;
+            }
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onSelectProject(project);
+            }
+          }}
+        >
+          <div class="card-head">
+            <div class="card-actions">
+              <button
+                type="button"
+                class="card-action-btn"
+                aria-label={`Open folder for ${project.name}`}
+                title={`Open folder (${project.folder})`}
+                onclick={(e) => void handleOpenFolder(e, project)}
+              >
+                <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <path
+                    d="M1.5 3.25C1.5 2.7 1.95 2.25 2.5 2.25H4.6L5.55 3.35H9.5C10.05 3.35 10.5 3.8 10.5 4.35V8.75C10.5 9.3 10.05 9.75 9.5 9.75H2.5C1.95 9.75 1.5 9.3 1.5 8.75V3.25Z"
+                    stroke="currentColor"
+                    stroke-width="1.2"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
+              <button
+                type="button"
+                class="card-action-btn"
+                aria-label={`Open tasks for ${project.name}`}
+                title="Open tasks"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  onOpenProjectTasks(project);
+                }}
+              >
+                <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <path
+                    d="M1 3.25 2.25 4.5 4.5 2M6.5 3.25H11M1 8.25 2.25 9.5 4.5 7M6.5 8.25H11"
+                    stroke="currentColor"
+                    stroke-width="1.25"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
+              <button
+                type="button"
+                class="card-action-btn"
+                aria-label={`Rename ${project.name}`}
+                title="Rename project (F2)"
+                onclick={(e) => {
+                  e.stopPropagation();
                   startRename(project);
-                  return;
-                }
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  onOpenProject(project);
-                }
-              }}
-            >
-              <div class="card-head">
-                <div class="card-actions">
-                  <button
-                    type="button"
-                    class="card-action-btn"
-                    aria-label={`Open folder for ${project.name}`}
-                    title={`Open folder (${project.folder})`}
-                    onclick={(e) => void handleOpenFolder(e, project)}
-                  >
-                    <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                      <path
-                        d="M1.5 3.25C1.5 2.7 1.95 2.25 2.5 2.25H4.6L5.55 3.35H9.5C10.05 3.35 10.5 3.8 10.5 4.35V8.75C10.5 9.3 10.05 9.75 9.5 9.75H2.5C1.95 9.75 1.5 9.3 1.5 8.75V3.25Z"
-                        stroke="currentColor"
-                        stroke-width="1.2"
-                        stroke-linejoin="round"
-                      />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    class="card-action-btn"
-                    aria-label={`Open tasks for ${project.name}`}
-                    title="Open tasks"
-                    onclick={(e) => {
-                      e.stopPropagation();
-                      onOpenProjectTasks(project);
-                    }}
-                  >
-                    <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                      <path
-                        d="M1 3.25 2.25 4.5 4.5 2M6.5 3.25H11M1 8.25 2.25 9.5 4.5 7M6.5 8.25H11"
-                        stroke="currentColor"
-                        stroke-width="1.25"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                      />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    class="card-action-btn"
-                    aria-label={`Rename ${project.name}`}
-                    title="Rename project (F2)"
-                    disabled={!!optimisticStatuses[project.id]}
-                    onclick={(e) => {
-                      e.stopPropagation();
-                      startRename(project);
-                    }}
-                  >
-                    <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                      <path d="M1.75 10.25 2.5 7.5 8.3 1.7 10.3 3.7 4.5 9.5Z M7 3 9 5"
-                        stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    class="card-action-btn danger"
-                    aria-label={`Delete ${project.name}`}
-                    title="Delete project"
-                    onclick={(e) => requestDelete(e, project)}
-                  >
-                    <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                      <path
-                        d="M2.25 3.25H9.75M4.5 3.25V2.25C4.5 1.97 4.72 1.75 5 1.75H7C7.28 1.75 7.5 1.97 7.5 2.25V3.25M3.25 3.25L3.7 9.55C3.73 9.95 4.06 10.25 4.45 10.25H7.55C7.94 10.25 8.27 9.95 8.3 9.55L8.75 3.25"
-                        stroke="currentColor"
-                        stroke-width="1.15"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                      />
-                    </svg>
-                  </button>
-                </div>
-                <span class="card-title">{project.name}</span>
-              </div>
-
-              {#if project.description?.trim()}
-                <p class="card-desc">{project.description.trim()}</p>
-              {/if}
+                }}
+              >
+                <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <path d="M1.75 10.25 2.5 7.5 8.3 1.7 10.3 3.7 4.5 9.5Z M7 3 9 5"
+                    stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                class="card-action-btn danger"
+                aria-label={`Delete ${project.name}`}
+                title="Delete project"
+                onclick={(e) => requestDelete(e, project)}
+              >
+                <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <path
+                    d="M2.25 3.25H9.75M4.5 3.25V2.25C4.5 1.97 4.72 1.75 5 1.75H7C7.28 1.75 7.5 1.97 7.5 2.25V3.25M3.25 3.25L3.7 9.55C3.73 9.95 4.06 10.25 4.45 10.25H7.55C7.94 10.25 8.27 9.95 8.3 9.55L8.75 3.25"
+                    stroke="currentColor"
+                    stroke-width="1.15"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
             </div>
-          {/each}
+            <span class="card-title">
+              <span class="active-dot" class:on={selected} aria-hidden="true"></span>
+              {project.name}
+            </span>
+          </div>
 
-          {#if colProjects.length === 0}
-            <p class="col-empty">
-              {col.value === ProjectStatus.ProjectStatusIndefinite ? 'PERPETUAL PROJECTS' : 'EMPTY'}
-            </p>
+          {#if project.description?.trim()}
+            <p class="card-desc">{project.description.trim()}</p>
           {/if}
+          <p class="card-folder" title={project.folder}>{project.folder}</p>
         </div>
-      </section>
-    {/each}
-  </div>
+      {/each}
+    </div>
+  {:else}
+    <div class="empty">
+      {#if projects.length === 0}
+        <p>NO PROJECTS YET</p>
+        <IconButton icon="add" label="Add project" disabled={picking} onclick={onAddProject} />
+      {:else}
+        <p>NO MATCHING PROJECTS</p>
+      {/if}
+    </div>
+  {/if}
 </main>
 
 {#if renameTarget}
@@ -435,7 +350,7 @@
       </header>
       <div class="confirm-body">
         <p class="confirm-copy">
-          Remove <strong>{pendingDelete.name}</strong> from Steel? Its chats, tickets, and docs will be deleted. The folder on disk will not be touched.
+          Remove <strong>{pendingDelete.name}</strong> from Steel? Its chats and tickets will be deleted. The folder on disk will not be touched.
         </p>
         <p class="confirm-path" title={pendingDelete.folder}>{pendingDelete.folder}</p>
         <div class="confirm-actions">
@@ -593,122 +508,20 @@
     border-color: rgba(255, 255, 255, 0.16);
   }
 
-  .board {
-    flex: 1 1 auto;
-    min-height: 0;
-    display: grid;
-    grid-template-columns: repeat(5, minmax(205px, 1fr));
-    gap: 14px;
-    overflow-x: auto;
-    padding-bottom: 4px;
-  }
-
-  .column {
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    border-radius: 14px;
-    background: #141417;
-    border: 1px solid #09090b;
-    box-shadow:
-      inset 0 2px 5px rgba(0, 0, 0, 0.55),
-      0 1px 0 rgba(255, 255, 255, 0.08);
-    overflow: hidden;
-    transition: border-color 160ms ease;
-  }
-
-  .column.indefinite {
-    background: linear-gradient(180deg, rgba(192, 132, 252, 0.04) 0%, #141417 96px);
-  }
-
-  .column.drop-active {
-    border-color: var(--col-color);
-  }
-
-  .col-header {
-    flex: 0 0 auto;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 14px 13px 13px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-    background-image: radial-gradient(circle 0.75px at 50% 50%, rgba(255, 255, 255, 0.09) 100%, transparent 100%);
-    background-size: 7px 7px;
-    user-select: none;
-  }
-
-  .col-left {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .col-title {
-    margin: 0;
-    font-size: 11px;
-    font-weight: 500;
-    letter-spacing: 0.13em;
-    text-transform: uppercase;
-    color: #d4d4d8;
-    white-space: nowrap;
-  }
-
-  .col-dot {
-    width: 6px;
-    height: 6px;
-    flex: 0 0 auto;
-    border-radius: 50%;
-    background: var(--col-color);
-    box-shadow: 0 0 6px var(--col-glow);
-  }
-
-  .col-right {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex: 0 0 auto;
-  }
-
-  .col-count {
-    font-size: 10.5px;
-    letter-spacing: 0.08em;
-    font-variant-numeric: tabular-nums;
-    color: #71717a;
-    white-space: nowrap;
-  }
-
-  .col-add {
-    width: 20px;
-    height: 20px;
-    padding: 0;
-    border: none;
-    border-radius: 5px;
-    background: transparent;
-    color: #52525b;
-    font-size: 15px;
-    line-height: 1;
-    cursor: pointer;
-    transition: color 150ms ease;
-  }
-
-  .col-add:hover {
-    color: #f4f4f5;
-  }
-
-  .col-cards {
+  .grid {
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
-    padding: 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    grid-auto-rows: min-content;
+    align-content: start;
+    gap: 12px;
+    padding: 2px 4px 4px 2px;
   }
 
   .project-card {
-    width: 100%;
+    min-width: 0;
     padding: 13px 14px;
     border-radius: 10px;
     background: #18181b;
@@ -720,7 +533,7 @@
     gap: 8px;
     text-align: left;
     cursor: pointer;
-    transition: border-color 160ms ease, opacity 150ms ease, transform 90ms ease;
+    transition: border-color 160ms ease;
   }
 
   .project-card:hover {
@@ -728,12 +541,7 @@
   }
 
   .project-card.selected {
-    border-color: rgba(244, 244, 245, 0.26);
-  }
-
-  .project-card.dragging {
-    opacity: 0.4;
-    cursor: grabbing;
+    border-color: rgba(244, 244, 245, 0.34);
   }
 
   .project-card:focus-visible {
@@ -790,6 +598,71 @@
   .card-action-btn.danger:is(:hover, :focus-visible) {
     color: #f87171;
     filter: drop-shadow(0 0 4px rgba(248, 113, 113, 0.75));
+  }
+
+  .card-title {
+    display: block;
+    font-size: 13.5px;
+    font-weight: 500;
+    line-height: 20px;
+    color: #f4f4f5;
+    letter-spacing: -0.01em;
+    overflow-wrap: anywhere;
+  }
+
+  .active-dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin: 0 7px 1px 0;
+    border-radius: 50%;
+    vertical-align: middle;
+    background: #3f3f46;
+    transition: background 160ms ease, box-shadow 160ms ease;
+  }
+
+  .active-dot.on {
+    background: #4ade80;
+    box-shadow: 0 0 6px rgba(74, 222, 128, 0.7);
+  }
+
+  .card-desc {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: #a1a1aa;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .card-folder {
+    width: 100%;
+    margin: 0;
+    font-size: 10.5px;
+    color: #52525b;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .empty {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    color: #52525b;
+    font-size: 12px;
+    letter-spacing: 0.14em;
+    user-select: none;
+  }
+
+  .empty p {
+    margin: 0;
   }
 
   .confirm-backdrop {
@@ -902,51 +775,15 @@
     cursor: default;
   }
 
-  .card-title {
-    display: block;
-    font-size: 13.5px;
-    font-weight: 500;
-    line-height: 20px;
-    color: #f4f4f5;
-    letter-spacing: -0.01em;
-    overflow-wrap: anywhere;
-  }
-
-  .card-desc {
-    margin: 0;
-    font-size: 11.5px;
-    line-height: 1.4;
-    color: #a1a1aa;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
-
-  .col-empty {
-    margin: auto 0;
-    padding: 24px 8px;
-    text-align: center;
-    font-size: 9.5px;
-    letter-spacing: 0.16em;
-    color: #3f3f46;
-    user-select: none;
-  }
-
-  .col-cards::-webkit-scrollbar,
-  .board::-webkit-scrollbar {
+  .grid::-webkit-scrollbar {
     width: 6px;
-    height: 6px;
   }
 
-  .col-cards::-webkit-scrollbar-track,
-  .board::-webkit-scrollbar-track {
+  .grid::-webkit-scrollbar-track {
     background: transparent;
   }
 
-  .col-cards::-webkit-scrollbar-thumb,
-  .board::-webkit-scrollbar-thumb {
+  .grid::-webkit-scrollbar-thumb {
     background: #27272a;
     border-radius: 3px;
   }

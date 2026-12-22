@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"steel/internal/store"
@@ -22,9 +23,42 @@ var toolTokens = map[string]string{
 
 // runTools records which capability tools a run has and which provider runs it.
 type runTools struct {
-	providerID string
-	computer   bool
-	image      bool
+	providerID   string
+	computer     bool
+	image        bool
+	createTicket bool
+	tickets      bool
+	projects     bool
+	coordination bool
+	checklist    bool
+	gitComments  bool
+}
+
+// Only a direct instruction in this turn can enable creation. Attached tickets,
+// history, and generated context never participate in this decision.
+var ticketDirective = regexp.MustCompile(`^(?:(?:can|could|would|will) you |i (?:want|need) you to )?(?:please )?` +
+	`(?:create|file|open|add|make|raise|log) (?:me |us )?(?:a |some |one |two |three |[0-9]+ )?(?:new )?` +
+	`(?:(?:steel )?(?:tickets?|subtasks?)|steel tasks?)` +
+	`(?:$|[.!?:,]| ["'“]| (?:for|about|to|called|named|titled|tracking|describing|covering|with|in|under|from|based on|out of|per|each)\b)`)
+var ticketMention = regexp.MustCompile(`(?i)\b(?:tickets?|subtasks?|steel tasks?|kanban|backlog)\b`)
+
+func toolsForPrompt(providerID, prompt string, linked, concurrent bool) runTools {
+	p := strings.ToLower(strings.Join(strings.Fields(prompt), " "))
+	return runTools{
+		providerID:   providerID,
+		createTicket: ticketDirective.MatchString(p),
+		tickets:      linked || ticketMention.MatchString(p),
+		projects:     strings.Contains(p, "project"),
+		coordination: concurrent || strings.Contains(p, "thread") || strings.Contains(p, "file context") || strings.Contains(p, "file lock"),
+		checklist:    strings.Contains(p, "checklist"),
+		gitComments:  strings.Contains(p, "comment") || strings.Contains(p, "feedback"),
+	}
+}
+
+func (r *Runner) toolsForRun(runID string) runTools {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.active[runID].tools
 }
 
 // requestable lists the capabilities this run could still be granted, in display order.
@@ -45,19 +79,14 @@ func buildToolAccessPromptPrefix(tools runTools) string {
 		return ""
 	}
 	descriptions := map[string]string{
-		toolComputer: "#Computer (tool: \"computer\") - see the user's screen and control their mouse, keyboard, and desktop windows, e.g. \"minimize my Explorer window\"",
-		toolImage:    "#Image (tool: \"image\") - generate images with your built-in " + nativeImageTools[tools.providerID] + ", e.g. \"create an image of a guy\"",
+		toolComputer: "#Computer (desktop control)",
+		toolImage:    "#Image (" + nativeImageTools[tools.providerID] + ")",
 	}
-	var b strings.Builder
-	b.WriteString("[Steel Tool Access]\n")
-	b.WriteString("These capabilities are off for this turn. The user can enable them:\n")
+	var disabled []string
 	for _, tool := range available {
-		b.WriteString("- " + descriptions[tool] + "\n")
+		disabled = append(disabled, descriptions[tool])
 	}
-	b.WriteString("If the user's request needs one of them or strongly implies it, call the steel MCP tool request_tool once with that tool and a short reason, then end your turn with one short sentence saying you are waiting for the user's approval. ")
-	b.WriteString("Do not work around a missing capability with shell commands, scripts, drawing code, or external services. If the user approves, Steel continues this chat with the tool enabled.\n")
-	b.WriteString("[/Steel Tool Access]\n\n")
-	return b.String()
+	return "Disabled: " + strings.Join(disabled, ", ") + ". If needed, call request_tool once and stop for approval. Never bypass.\n\n"
 }
 
 func requestToolMCPTool() mcpToolDef {

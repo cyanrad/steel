@@ -9,17 +9,11 @@
     ListAllPendingApprovals,
     ListProjects,
   } from '../bindings/steel/internal/store/store.js';
-  import {
-    ProjectStatus,
-    type ModelConfig,
-    type Project,
-    type Ticket,
-  } from '../bindings/steel/internal/store/models.js';
+  import type { ModelConfig, Project, Ticket } from '../bindings/steel/internal/store/models.js';
   import type { AgentStreamEvent } from './agentMeta.js';
   import Titlebar, { type AppView } from './Titlebar.svelte';
   import Home from './Home.svelte';
   import ProjectsView from './ProjectsView.svelte';
-  import ProjectPageView from './ProjectPageView.svelte';
   import TasksView from './TasksView.svelte';
   import GitView from './GitView.svelte';
   import CreateProjectModal from './CreateProjectModal.svelte';
@@ -85,16 +79,9 @@
   let nextOpenWorkDirNonce = 0;
   let nextDeletedChatNonce = 0;
   let selectedProjectId = $state<string | null>(null);
-  let openedProjectId = $state<string | null>(null);
-  let initialTaskProjectId = $state<string | null>(null);
-  let pagesRevision = $state(0);
   let picking = $state(false);
   let pendingFolder = $state<string | null>(null);
-  let pendingProjectStatus = $state<ProjectStatus>(ProjectStatus.ProjectStatusIndefinite);
 
-  const openedProject = $derived(
-    openedProjectId ? projects.find((p) => p.id === openedProjectId) ?? null : null,
-  );
   // Home remains mounted while another tab is visible.
   const visibleChatId = $derived(view === 'home' ? activeChatId : null);
   const visibleNotifications = $derived(
@@ -357,9 +344,7 @@
     };
   });
 
-  const pickProjectDir = async (
-    initialStatus: ProjectStatus = ProjectStatus.ProjectStatusIndefinite,
-  ): Promise<void> => {
+  const pickProjectDir = async (): Promise<void> => {
     if (picking) return;
     picking = true;
     try {
@@ -369,7 +354,6 @@
         CanChooseFiles: false,
       });
       if (typeof selected === 'string' && selected.trim() !== '') {
-        pendingProjectStatus = initialStatus;
         pendingFolder = selected;
       }
     } catch (err) {
@@ -422,31 +406,17 @@
   const handleProjectDeleted = (projectId: string): void => {
     const remaining = projects.filter((p) => p.id !== projectId);
     projects = remaining;
-    if (openedProjectId === projectId) {
-      openedProjectId = null;
-    }
     if (selectedProjectId === projectId) {
       selectedProjectId = remaining[0]?.id ?? null;
     }
     historyRevision += 1;
   };
 
-  const handleOpenProjectPage = (project: Project): void => {
-    selectedProjectId = project.id;
-    openedProjectId = project.id;
-    view = 'projects';
-  };
-
-  const handleNavigate = (next: AppView, taskProjectId: string | null = null): void => {
-    initialTaskProjectId = taskProjectId;
+  const handleNavigate = (next: AppView): void => {
     historyOpen = false;
     notificationsOpen = false;
     if (next === 'home' && view === 'home') {
       homeResetNonce += 1;
-    }
-    // Resume the Projects tab on return; reselect it to go back to the board.
-    if (next === 'projects' && view === 'projects') {
-      openedProjectId = null;
     }
     openChatRequest = null;
     view = next;
@@ -606,32 +576,25 @@
 />
 
 {#if view === 'projects'}
-  {#if openedProject}
-    <ProjectPageView
-      project={openedProject}
-      {pagesRevision}
-    />
-  {:else}
-    <ProjectsView
-      {projects}
-      {selectedProjectId}
-      {picking}
-      onOpenProject={handleOpenProjectPage}
-      onOpenProjectTasks={(project) => {
-        selectedProjectId = project.id;
-        handleNavigate('tasks', project.id);
-      }}
-      onAddProject={(status) => void pickProjectDir(status)}
-      onProjectUpdated={handleProjectUpdated}
-      onProjectDeleted={handleProjectDeleted}
-    />
-  {/if}
+  <ProjectsView
+    {projects}
+    {selectedProjectId}
+    {picking}
+    onSelectProject={(project) => (selectedProjectId = project.id)}
+    onOpenProjectTasks={(project) => {
+      selectedProjectId = project.id;
+      handleNavigate('tasks');
+    }}
+    onAddProject={() => void pickProjectDir()}
+    onProjectUpdated={handleProjectUpdated}
+    onProjectDeleted={handleProjectDeleted}
+  />
 {:else if view === 'tasks'}
   <TasksView
     {projects}
     {selectedProjectId}
-    initialProjectId={initialTaskProjectId}
     {ticketsRevision}
+    onSelectProject={handleSelectProject}
     onAddProject={() => void pickProjectDir()}
     onOpenTicketChat={(ticket) => handleOpenTicketChat(ticket)}
   />
@@ -677,7 +640,6 @@
     onRunningChatsChange={(ids) => (runningChatIds = ids)}
     onHistoryChanged={() => (historyRevision += 1)}
     onProjectsChanged={() => void refreshProjects()}
-    onPagesChanged={() => (pagesRevision += 1)}
     onThreadCompleted={ingestNotificationEvent}
   />
 </div>
@@ -685,7 +647,6 @@
 {#if pendingFolder !== null}
   <CreateProjectModal
     folder={pendingFolder}
-    initialStatus={pendingProjectStatus}
     onCreated={handleProjectCreated}
     onCancel={() => (pendingFolder = null)}
   />

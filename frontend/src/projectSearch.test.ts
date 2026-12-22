@@ -11,7 +11,6 @@ const mk = (id: string, name: string, folder = `C:\\work\\${id}`): Project => ({
   id,
   name,
   folder,
-  status: 'indefinite' as Project['status'],
   description: '',
   documentation: '',
   context: '',

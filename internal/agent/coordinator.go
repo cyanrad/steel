@@ -751,9 +751,6 @@ func (r *Runner) handleClaudeHook(w http.ResponseWriter, req *http.Request) {
 		payload.Event = "post"
 		payload.Failed = event.Name == "PostToolUseFailure"
 		r.coordinator.HandlePostTool(payload, folder)
-		if !payload.Failed && isMutatingFileToolName(payload.ToolName) {
-			r.noteDiagramEdit(payload.ProjectID, payload.RunID, payload.ToolInput)
-		}
 		writeJSON(w, http.StatusOK, struct{}{})
 	default:
 		writeJSONError(w, http.StatusBadRequest, "unknown Claude hook")
@@ -789,9 +786,6 @@ func (r *Runner) handleHookPostTool(w http.ResponseWriter, req *http.Request) {
 	payload = r.enrichHookRequest(req, payload)
 	projectFolder := r.projectFolderFor(payload.ProjectID)
 	res := r.coordinator.HandlePostTool(payload, projectFolder)
-	if !payload.Failed && isMutatingFileToolName(payload.ToolName) {
-		r.noteDiagramEdit(payload.ProjectID, payload.RunID, payload.ToolInput)
-	}
 	writeJSON(w, http.StatusOK, res)
 }
 
